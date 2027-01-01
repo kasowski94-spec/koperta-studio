@@ -1,8 +1,9 @@
 import * as G from './geo.js';
 import { STYLES, OCCASIONS } from './styles.js';
 import { MOTIFS } from './motifs.js';
-import { artToPrint } from './art.js';
-import { geom, bedOf, fits } from './format.js';
+import { artToPrint, artGeo } from './art.js';
+import { geom, bedOf, bedS, fits, ROZ } from './format.js';
+import { SIDE2 } from './art.js';
 import opentype from 'opentype.js';
 
 const { U, disc, line, ring, rect, poly, pol } = G;
@@ -25,6 +26,10 @@ export function layout(d) {
     lewa: romb.intersect(rect(-s, -H / 2, -W / 2 - g, H / 2)),
     prawa: romb.intersect(rect(W / 2 + g, -H / 2, s, H / 2)),
   };
+  // klapki z obrazka maja wlasny, dokladny ksztalt
+  const art = d.layers?.back.style === 'wlasny' && d.layers.back.art?.v === 2 ? d.layers.back.art : null;
+  const ag = art ? artGeo(art, d.size, bed) : null, full = poly([[bedS(bed), 0], [0, bedS(bed)], [-bedS(bed), 0], [0, -bedS(bed)]]);
+  if (ag) for (const n of ['gora', 'dol', 'lewa', 'prawa']) { const k = SIDE2[n]; if (ag.poly[k]) P[n] = poly(ag.poly[k].map(([x, y]) => [-x, y])).intersect(full); }
   // fold: widok <-> wydruk (przeksztalcenia samoodwrotne)
   const F = {
     srodek: [-1, 1, 0, 0], lewa: [-1, 1, -(W + g), 0], prawa: [-1, 1, W + g, 0],
@@ -38,9 +43,11 @@ export function layout(d) {
   // zapiecie
   const vtip = P.gora.bounds().max[1], hinge = H / 2 + g;
   const rr = Math.max(Math.hypot(MAGNES.a, MAGNES.b) / 2, BLASZKA.d / 2) + 1.8;
-  let vm = vtip - gm.off, dd = H - (vm - hinge);
-  if (!(dd >= rr + 1 && dd <= dol - rr - 1)) { dd = Math.min(Math.max(dd, rr + 1), dol - rr - 1); vm = hinge + H - dd; }
-  return { P, F, anchor, zap: { gora: [0, vm], dol: [0, -H / 2 - g - dd] }, rr, vtip, gm, bed };
+  const off = art ? (ROZ + 4.6) / Math.sin(Math.atan2(W / 2, vtip - hinge)) : gm.off;
+  const dolD = ag ? ag.D.dol || dol : dol;
+  let vm = vtip - off, dd = H - (vm - hinge);
+  if (!(dd >= rr + 1 && dd <= dolD - rr - 1)) { dd = Math.min(Math.max(dd, rr + 1), dolD - rr - 1); vm = hinge + H - dd; }
+  return { P, F, anchor, zap: { gora: [0, vm], dol: [0, -H / 2 - g - dd] }, rr, vtip, gm, bed, ag };
 }
 const foldPt = (p, f) => [p[0] * f[0] + f[2], p[1] * f[1] + f[3]];
 const fold = (g, f) => {
@@ -103,6 +110,59 @@ function artShape(list, name, size, thicken, gm) {
   return U([g, g.subtract(g.offset(-MINW / 2, 'Round').offset(MINW / 2, 'Round')).offset(0.2, 'Round')]);
 }
 
+// wzor z obrazka, wersja 2: gladkie kontury, proste ramki
+const artCache = new Map(); // gotowe ksztalty: zmiana koloru, napisu czy ramki nie liczy wzoru od nowa
+function artShape2(list, name, ag, ly, thicken, rough, hold) {
+  if (!list || !list.length) return G.empty();
+  let sum = 0;
+  for (const c of list) for (const p of c) sum = (sum * 31 + p[0] * 1e5 + p[1] * 7e5) % 1e9;
+  const key = JSON.stringify([name, list.length, sum, ag.poly, ly.width, ly.density, !!ly.art?.fine, thicken, !!rough, hold.need]), hit = artCache.get(key);
+  if (hit) { hold.need = hit.need; return hit.polys.length ? G.polyPos(hit.polys) : G.empty(); }
+  const g = artShape3(list, name, ag, ly, thicken, rough, hold);
+  if (artCache.size > 24) artCache.delete(artCache.keys().next().value);
+  artCache.set(key, { need: hold.need, polys: g.isEmpty() ? [] : g.toPolygons() });
+  return g;
+}
+function artShape3(list, name, ag, ly, thicken, rough, hold) {
+  let cs = list.map((c) => c.map(([u, v]) => ag.print(name, u, v)));
+  if (cs.reduce((a, c) => a + G.area2(c), 0) < 0) cs = cs.map((c) => c.slice().reverse());
+  if (rough) cs = cs.map((c) => (c.length > 14 ? c.filter((_, k) => k % 2 === 0) : c)); // szybka przymiarka dla automatu
+  let g = new G.CS(cs, 'Positive');
+  const t = thicken + (ly.width - 1) * 0.5, simple = Math.max(0, 1 - ly.density);
+  if (simple > 0.02) { // mniejsza gestosc: bez najdrobniejszych odnog i kropek
+    g = g.offset(-0.55 * simple, 'Miter', 2).offset(0.55 * simple, 'Miter', 2);
+    g = U(G.components(g).filter((p) => p.area() > 14 * simple));
+  }
+  if (g.isEmpty()) return g;
+  // cienkie linie: caly rysunek pogrubiony rowno o tyle samo, dzieki czemu brzegi zostaja gladkie
+  const fine = ly.art?.fine ? 0.25 : 0.38, open = (x, r) => x.subtract(x.offset(-r, 'Miter', 2).offset(r + 0.03, 'Miter', 2));
+  if (hold.need === undefined) {
+    const thin = open(g, fine), A = G.areaOf(thin);
+    let per = 0;
+    if (A > 4) for (const c of thin.toPolygons()) for (let k = 0; k < c.length; k++) { const a = c[k], b = c[(k + 1) % c.length]; per += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+    hold.need = per ? Math.round(Math.min(0.2, Math.max(0, fine - A / per) * Math.min(1, A / G.areaOf(g) / 0.08)) * 100) / 100 : 0;
+  }
+  const all = t + hold.need;
+  if (Math.abs(all) > 0.01) g = g.offset(all, 'Round').simplify(0.03);
+  const rest = open(g, fine * 0.8);
+  if (G.areaOf(rest) > 6) g = U([g, rest.offset(0.1, 'Round')]);
+  g = g.offset(0.14, 'Round').offset(-0.14, 'Round').simplify(0.03); // szpary, ktorych drukarka i tak nie zostawi
+  const tiny = ly.art?.fine ? 0.35 : 0.6, cs2 = g.toPolygons(), ok = cs2.filter((c) => G.area2(c) > 0 || G.area2(c) < -tiny);
+  return ok.length < cs2.length ? G.polyPos(ok) : g;
+}
+// proste linie ramki w miejscu linii z obrazka
+function straightFrame(panel, bands, k) {
+  const out = [];
+  let used = 0;
+  bands.forEach(([a, b], i) => {
+    const w = Math.max(i ? MINW : 1.6, (b - a)) * k, from = i ? Math.max((a + b) / 2 - w / 2, used + 0.75) : 0;
+    const o = from ? panel.offset(-from, 'Miter', 3) : panel;
+    if (!o.isEmpty()) out.push(o.subtract(o.offset(-w, 'Miter', 3)));
+    used = from + w;
+  });
+  return { g: U(out), used };
+}
+
 // ---------- rozety ----------
 export const ROSETTES = { auto: 'Wg stylu', platki: 'Płatki', promienie: 'Promienie', perly: 'Perły', muszla: 'Muszla', slonce: 'Słońce', koronka: 'Koronka' };
 function rosette(z, rr, kind, k) {
@@ -150,8 +210,22 @@ function fitItems(items, c, k) {
 }
 
 // ---------- budowa ----------
-export function build(d, opts = {}) {
-  const t0 = Date.now();
+// ustawienia wspolne dla calej koperty: nakladane na warstwy, same warstwy zostaja bez zmian
+export const GLOBAL = { width: 1, density: 1, angle: 0, scale: 1, frame: 1 };
+function withGlobal(d) {
+  const g = { ...GLOBAL, ...d.global };
+  if (Object.keys(GLOBAL).every((k) => g[k] === GLOBAL[k])) return d;
+  const L = (l) => ({ ...l, width: l.width * g.width, density: l.density * g.density, angle: l.angle + g.angle });
+  return {
+    ...d, layers: { front: L(d.layers.front), back: L(d.layers.back), frame: { ...d.layers.frame, width: d.layers.frame.width * g.frame }, rosette: { ...d.layers.rosette, size: Math.min(1.4, d.layers.rosette.size * (1 + (g.scale - 1) / 2)) } },
+    texts: d.texts.map((t) => ({ ...t, size: t.size * g.scale, width: t.width * g.scale, bold: (t.bold || 0) + (g.width - 1) * 0.4 })),
+    ornaments: d.ornaments.map((o) => ({ ...o, size: o.size * g.scale, w: (o.w || 1.1) * g.width })),
+    motif: d.motif ? { ...d.motif, size: d.motif.size * g.scale } : null,
+  };
+}
+
+export function build(d0, opts = {}) {
+  const t0 = Date.now(), d = withGlobal(d0);
   const lay = layout(d), { P, F, anchor, zap, rr } = lay;
   const occ = OCCASIONS[d.occasion] || OCCASIONS.slub;
   const stF = STYLES[d.layers.front.style], stB = STYLES[d.layers.back.style];
@@ -207,8 +281,9 @@ export function build(d, opts = {}) {
 
   const edgeKind = d.layers.frame.style === 'auto' ? stB.edge : d.layers.frame.style;
   const rosKind = d.layers.rosette.type === 'auto' ? stB.rozeta : d.layers.rosette.type;
-  const parts = {}, empties = [];
+  const parts = {}, empties = [], hold = {};
   for (const name of PANELS) {
+    if (opts.only && !opts.only.includes(name)) { parts[name] = { lace: G.empty(), acc: G.empty() }; continue; }
     const panel = P[name], f = F[name], isF = name === 'srodek';
     const fr = d.layers.frame;
     const inset = 1.7 * fr.width + 3.9;
@@ -253,7 +328,22 @@ export function build(d, opts = {}) {
     }
     // wzor z obrazka
     const ly = d.layers[isF ? 'front' : 'back'], art = ly.style === 'wlasny' ? ly.art : null;
-    if (art) {
+    let artFrame = null;
+    if (art?.v === 2) {
+      const bands = art.bands || [], last = bands[bands.length - 1], mode = bands.length || art.frame === 'obraz' ? art.frame : 'mocna';
+      const prog = 1.7 * fr.width + 2.5 + 0.9; // glebokosc ramki programu
+      const artMap = lay.ag && ly === d.layers.back ? lay.ag : artGeo(art, d.size, lay.bed);
+      let depth = 0;
+      if (mode === 'prosta') { artFrame = straightFrame(panel, bands, fr.width); depth = Math.max((last[0] + last[1]) / 2, artFrame.used - 0.35); } else if (mode === 'mocna') depth = Math.max(last ? last[1] + 0.15 : 0, prog - 0.35);
+      let clip = depth ? panel.offset(-depth, 'Miter', 3) : panel;
+      if (keep.length && !clip.isEmpty()) clip = clip.subtract(U(keep));
+      if (!clip.isEmpty()) {
+        const a = artShape2(art.panels[name], name, artMap, ly, art.thicken, opts.rough, hold).intersect(clip), b = artShape2(art.acc?.[name], name, artMap, ly, art.thicken, opts.rough, hold).intersect(clip);
+        if (!a.isEmpty()) lace.push(a);
+        if (!b.isEmpty()) acc.push(b);
+      }
+      if (mode === 'obraz') artFrame = { g: G.empty() };
+    } else if (art) {
       let clip = art.frame ? panel.offset(-2, 'Miter', 2) : panel;
       // obraz jest juz dopasowany do wnetrza panelu (library.js), przycinanie to tylko zabezpieczenie
       if (keep.length) clip = clip.subtract(U(keep));
@@ -265,14 +355,14 @@ export function build(d, opts = {}) {
     // bez duzych pustych pol
     let lg = U(lace), ag = U(acc);
     const fillArea = z ? area.subtract(disc(z, rr + 7)) : area;
-    if (d.layers[isF ? 'front' : 'back'].fill !== false) {
+    if (ly.fill !== false || (art && ly.density > 1.04)) {
       const extra = fillGaps(fillArea, U([lg, ag, ...user[name].map((u) => u.g)]), d.layers[isF ? 'front' : 'back'], isF ? stF : stB, occ);
       if (extra.lace.length) lg = U([lg, ...extra.lace]);
       if (extra.acc.length) ag = U([ag, ...extra.acc]);
       empties.push(...extra.left.map((p) => ({ panel: name, ...p })));
     }
     // obrzeze (klapki i przod)
-    const [el, ea] = art && !art.frame ? [G.empty(), G.empty()] : edge(panel, edgeKind, fr);
+    const [el, ea] = artFrame ? [artFrame.g, G.empty()] : art && art.v !== 2 && !art.frame ? [G.empty(), G.empty()] : edge(panel, edgeKind, fr);
     lg = U([lg, el]); ag = U([ag, ea]);
     // wzmocnienia
     if (d.reinforce.corners) {
@@ -304,7 +394,9 @@ export function build(d, opts = {}) {
     }
     // rozeta w miejscu magnesu / blaszki
     if (z) {
-      const k = d.layers.rosette.size;
+      // rozeta miesci sie w klapce: platki nie sa ucinane na czubku
+      let k = d.layers.rosette.size;
+      while (k > 0.3 && !disc(z, rr + 4.8 * k + 0.95).subtract(panel).isEmpty()) k -= 0.05;
       let ro = rosette(z, rr, rosKind, k);
       const halo = rr + 4.8 * k + 0.4;
       lg = U([lg.subtract(disc(z, halo + 0.6)), ro]);
@@ -340,7 +432,7 @@ function fillGaps(area, occupied, layer, style, occ) {
     let best = 0, k = -1;
     for (let i = 0; i < df.length; i++) if (df[i] > best) { best = df[i]; k = i; }
     const R = best * GRID;
-    if (R < 5.4 || k < 0) break;
+    if (R < 5.4 / Math.max(1, layer.density) || k < 0) break;
     const c = [x0 + (k % nx + 0.5) * GRID, y0 + (Math.floor(k / nx) + 0.5) * GRID], r = Math.min(R - 1.8, 4.6), w = Math.max(MINW, layer.width);
     const ac = it % 3 === 1;
     (ac ? out.acc : out.lace).push(style.filler(c, r, w, layer.angle, it, occ.motifs));
@@ -351,20 +443,21 @@ function fillGaps(area, occupied, layer, style, occ) {
 }
 
 // ---------- kontrola geometrii ----------
-export function analyze(d, res) {
+export function analyze(d, res, fast = false, only = PANELS) {
   const { parts, lay, rr } = res, { P, zap } = lay;
   const checks = [], marks = [];
   const add = (ok, name, info, level = 'err') => checks.push({ ok, name, info, level });
   let thinA = 0, gapA = 0, fatA = 0, area = 0, maxEmpty = 0, islands = 0;
-  for (const n of PANELS) {
+  const fine = ['front', 'back'].some((k) => d.layers[k].style === 'wlasny' && d.layers[k].art?.fine), lim = fine ? 0.24 : 0.38;
+  for (const n of only) {
     const all = U([parts[n].lace, parts[n].acc]); area += G.areaOf(all); islands += G.components(all).length;
-    const thin = all.subtract(all.offset(-0.38, 'Round').offset(0.45, 'Round'));
+    const thin = all.subtract(all.offset(-lim, 'Miter', 2).offset(lim + 0.07, 'Miter', 2));
     for (const c of G.components(thin)) if (c.area() > 0.8) { thinA += c.area(); const b = c.bounds(); marks.push({ t: 'thin', panel: n, x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2 }); }
-    const gap = all.offset(0.2, 'Round').offset(-0.2, 'Round').subtract(all);
+    const gap = all.offset(0.2, 'Miter', 2).offset(-0.2, 'Miter', 2).subtract(all);
     for (const c of G.components(gap)) if (c.area() > 0.6) gapA += c.area();
     let fat = all;
     if (zap[n]) fat = fat.subtract(disc(zap[n], rr + 2));
-    for (const c of G.components(fat.offset(-1.7, 'Round'))) if (c.area() > 2) { fatA++; const b = c.bounds(); marks.push({ t: 'fat', panel: n, x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2 }); }
+    for (const c of G.components(fat.offset(-1.7, 'Miter', 2))) if (c.area() > 2) { fatA++; const b = c.bounds(); marks.push({ t: 'fat', panel: n, x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2 }); }
     // najwieksze puste kolo
     const inner = P[n].offset(-3, 'Miter', 2), b = inner.bounds(), x0 = b.min[0] - 2, y0 = b.min[1] - 2, nx = Math.ceil((b.max[0] - x0 + 2) / GRID), ny = Math.ceil((b.max[1] - y0 + 2) / GRID);
     const occ = G.raster(all.toPolygons(), x0, y0, nx, ny, GRID), ins = G.raster(inner.toPolygons(), x0, y0, nx, ny, GRID);
@@ -376,12 +469,16 @@ export function analyze(d, res) {
     if (dia > maxEmpty) maxEmpty = dia;
     if (dia > 17) marks.push({ t: 'empty', panel: n, x: x0 + (k % nx + 0.5) * GRID, y: y0 + (Math.floor(k / nx) + 0.5) * GRID, r: dia / 2 });
   }
+  const level = { area, thin: thinA, gap: gapA, fat: fatA, empty: maxEmpty };
+  if (fast) return { level };
   const m3 = meshes(d, res, false);
   const margin = Math.min(m3.bbox[0], m3.bbox[1], lay.bed.x - m3.bbox[2], lay.bed.y - m3.bbox[3]);
   add(margin >= 4, 'Margines na stole', `${margin.toFixed(1)} mm (min. 4)`);
+  const grip = ['gora', 'dol'].every((n) => disc(zap[n], rr + 0.6).subtract(P[n]).isEmpty());
+  add(grip, 'Zapięcie', grip ? 'magnes trafia dokładnie w blaszkę' : 'klapki za krótkie: gniazdo wychodzi poza klapkę');
   add(m3.floors, 'Dno gniazd zadrukowane', m3.floors ? 'magnes i blaszka mają pełne dno' : 'gniazdo byłoby przelotowe');
   add(m3.ok, 'Bryła szczelna (2-manifold)', m3.ok ? 'siatka poprawna' : 'błąd siatki');
-  add(thinA < 25, 'Detale cieńsze niż ~0,8 mm', `${thinA.toFixed(0)} mm² (ostre czubki slicer może pominąć)`, 'warn');
+  add(thinA < Math.max(25, area * 0.005), `Detale cieńsze niż ~${fine ? '0,5' : '0,8'} mm`, `${thinA.toFixed(0)} mm² (ostre czubki slicer może pominąć)`, 'warn');
   add(gapA < 90, 'Szczeliny węższe niż 0,4 mm', `${gapA.toFixed(0)} mm² (mogą się zlać)`, 'warn');
   add(fatA <= 6, 'Duże pełne plamy', `${fatA} miejsc szerszych niż 3,4 mm`, 'warn');
   add(maxEmpty <= 17, 'Największe puste pole', `ø ${maxEmpty.toFixed(1)} mm (zalecane ≤ 17)`, 'warn');
@@ -453,7 +550,7 @@ export function coupon(bed = { x: 220, y: 220 }) {
 // dane do rysowania
 export function draw(d, res) {
   const { parts, lay } = res, { P, F, anchor, zap } = lay;
-  const out = { panels: {}, fold: F, anchor, zap, rr: res.rr, W: d.size.W, H: d.size.H, G: d.size.G, bed: lay.bed, pole: lay.gm.s / Math.SQRT2, handles: res.handles, rosKind: res.rosKind, edgeKind: res.edgeKind, ms: res.ms };
+  const out = { panels: {}, fold: F, anchor, zap, rr: res.rr, W: d.size.W, H: d.size.H, G: d.size.G, bed: lay.bed, pole: (lay.ag ? Math.max(...PANELS.flatMap((n) => P[n].toPolygons().flat().map((p) => Math.abs(p[0]) + Math.abs(p[1])))) : lay.gm.s) / Math.SQRT2, handles: res.handles, rosKind: res.rosKind, edgeKind: res.edgeKind, ms: res.ms };
   const [gm, gb] = sockets(lay);
   out.sockets = { gora: gm.toPolygons(), dol: gb.toPolygons() };
   for (const n of PANELS) out.panels[n] = { outline: P[n].toPolygons(), lace: parts[n].lace.toPolygons(), acc: parts[n].acc.toPolygons() };

@@ -38,8 +38,8 @@ export function geom(size, bed = DEFAULT_BED) {
   const s = Math.min(bedS(bed), ideal), hinge = H / 2 + G;
   const T = Math.min(s, hinge + H - 8), sh = Math.max(0, s - W / 2 - hinge);
   const half = Math.min(W / 2, s - hinge);
-  // odleglosc srodka zapiecia od czubka: kolo o promieniu rr+3,6 wpisane w kat czubka
-  const a = Math.atan2(half, T - hinge - sh), off = (ROZ + 3.6) / Math.sin(a);
+  // odleglosc srodka zapiecia od czubka: kolo o promieniu rr+4,6 wpisane w kat czubka
+  const a = Math.atan2(half, T - hinge - sh), off = (ROZ + 4.6) / Math.sin(a);
   return { s, hinge, T, sh, half, off };
 }
 // klapka dolna siega tak daleko, zeby czubek gornej mial sie czego trzymac

@@ -3,6 +3,7 @@ import { STYLES, OCCASIONS, PALETTES, MOODS, GENERATOR_STYLES } from './styles.j
 import { openImport, autoImport } from './library.js';
 import { BEDS, SIZES, DEFAULT_BED, GAP, ROZ, bedOf, fits, needBed, geom, autoDol, maxSize } from './format.js';
 import { VISIONS, ASK, makePrompt, templateCanvas } from './prompt.js';
+import { naturalSize, artGeo } from './art.js';
 import { embed, extract } from './pngmeta.js';
 import { listFolder, download, hashOf, folderId } from './drive.js';
 import { READY, STATUS, PRIO, FIELDS, toText } from './ideas.js';
@@ -39,7 +40,7 @@ const REPO = 'kasowski94-spec/koperta-studio';
 const DEFAULTS = {
   bed: { ...DEFAULT_BED }, pauza: '', size: 'std', kolory: 1, okazja: 'slub', wzmocnienia: true,
   motyw: 'ciemny', tekst: 100, akcent: '#d8b36a', start: 'start', widok: 'auto', ukryte: [],
-  prompt: false, bank: { dens: 'srednia', sym: 'lustro', edge: 'auto', unikaj: '' }, gemini: 'https://gemini.google.com/app',
+  dopasuj: true, proporcje: 'rysunek', prompt: false, bank: { dens: 'srednia', sym: 'lustro', edge: 'auto', unikaj: '' }, gemini: 'https://gemini.google.com/app',
   folder: '', klucz: '', autoOdswiez: false, pewne: true,
   przedrostek: 'koperta', zip: ['3mf', 'stl', 'svg', 'png', 'json'], instrukcja: true,
   koszt: { filament: 0, tiul: 0, magnes: 0, praca: 0, narzut: 0 }, historia: 40, aktualizuj: true,
@@ -77,12 +78,16 @@ function fresh(occasion = 'slub', style) {
   return scaleTo(d, f.W, f.H);
 }
 // zmiana rozmiaru: napisy, ozdoby i motyw przesuwaja sie i rosna razem z koperta
+const art2 = (d) => (d.layers.back.style === 'wlasny' && d.layers.back.art?.v === 2 ? d.layers.back.art : null);
+const artDol = (d, W, H) => (art2(d) ? +artGeo(art2(d), { W, H, G: GAP }, bedOf(d)).D.dol?.toFixed(1) || null : null);
+// rozmiar po wczytaniu: bez znieksztalcen albo zawsze domyslny
+const sizeForArt = (d) => { const a = art2(d); if (!a || S.proporcje === 'rozmiar') return scaleTo(d, d.size.W, d.size.H); const n = naturalSize(a, bedOf(d)), z = SIZES.find((x) => x.k === S.size) || SIZES[0]; const W = Math.min(n.W, Math.max(z.W, 90)); return scaleTo(d, W, Math.round(W / a.nat.ratio)); };
 function scaleTo(d, W, H, dol) {
   const kx = W / d.size.W, ky = H / d.size.H, q = (w, h) => Math.min(w / 178, h / 102), k = q(W, H) / q(d.size.W, d.size.H), r = (v) => +v.toFixed(2);
   for (const t of d.texts) { t.x = r(t.x * kx); t.y = r(t.y * ky); t.size = r(Math.max(5, t.size * k)); t.width = r(Math.max(12, t.width * kx)); }
   for (const o of d.ornaments) { o.x = r(o.x * kx); o.y = r(o.y * ky); o.size = r(Math.max(4, o.size * k)); }
   if (d.motif) Object.assign(d.motif, { x: r(d.motif.x * kx), y: r(d.motif.y * ky), size: r(Math.max(8, d.motif.size * k)) });
-  d.size = { W, H, G: GAP, dol: dol ?? autoDol(W, H, bedOf(d)) };
+  d.size = { W, H, G: GAP, dol: dol ?? artDol(d, W, H) ?? autoDol(W, H, bedOf(d)) };
   return d;
 }
 // starsze i cudze projekty: dopisz stol, a za duza koperte dopasuj
@@ -495,10 +500,14 @@ const PANELS = {
   layers() {
     const L = D.layers;
     const arts = ['front', 'back'].filter((k) => L[k].style === 'wlasny' && L[k].art);
+    const fr0 = arts.length && L[arts[0]].art.frame, entry = library.find((x) => x.id === D.lib);
     const artBox = arts.length ? section('Wzór z obrazka',
-      slider('Pogrubienie linii', L[arts[0]].art.thicken, 0, 0.6, 0.05, (v) => change((d) => { for (const k of arts) d.layers[k].art.thicken = v; }), (v) => '+' + v.toFixed(2) + ' mm'),
-      toggle('Wzmocniona ramka programu na krawędziach', L[arts[0]].art.frame, (v) => change((d) => { for (const k of arts) d.layers[k].art.frame = v; })),
-      el('p', { class: 'hint' }, 'Gęstość i kąt nie działają na wzór z obrazka. Napisy, ozdoby, rozetę i kolory zmieniasz jak zwykle.')) : null;
+      L[arts[0]].art.v === 2 ? select('Ramka', fr0, [['prosta', 'Prosta, jak na obrazku'], ['mocna', 'Wzmocniona'], ['obraz', 'Bez zmian (ślad z obrazka)']], (v) => change((d) => { for (const k of arts) d.layers[k].art.frame = v; }))
+        : toggle('Wzmocniona ramka programu na krawędziach', fr0, (v) => change((d) => { for (const k of arts) d.layers[k].art.frame = v; })),
+      el('p', { class: 'hint' }, 'Ramka nie zmienia wymiarów koperty ani rysunku. Mniejsza gęstość usuwa najdrobniejsze detale, większa dosypuje drobne elementy w puste miejsca.'),
+      L[arts[0]].art.v === 2 ? toggle('Drobniejsze detale: linie od 0,5 mm zamiast 0,8 (lżejszy wzór, delikatniejszy druk)', !!L[arts[0]].art.fine, (v) => change((d) => { for (const k of arts) d.layers[k].art.fine = v; })) : null,
+      fitInfo(),
+      entry?.src ? btn('Popraw dopasowanie do zdjęcia', () => importImage({ src: entry.src, handles: clone(entry.handles), opts: clone(entry.opts), name: entry.name }, entry)) : null) : null;
     const patt = (k, title) => section(title,
       el('div', { class: 'row' }, lock(k), select('Wzór', L[k].style, Object.entries(STYLES).filter(([s]) => s !== 'wlasny' || L[k].art).map(([s, o]) => [s, o.nazwa]), (v) => change((d) => { d.layers[k].style = v; }))),
       slider('Gęstość', L[k].density, 0.65, 1.5, 0.05, (v) => change((d) => { d.layers[k].density = v; }), (v) => Math.round(v * 100) + '%'),
@@ -506,6 +515,7 @@ const PANELS = {
       slider('Kąt wzoru', L[k].angle, -90, 90, 5, (v) => change((d) => { d.layers[k].angle = v; }), (v) => v + '°'),
       el('div', { class: 'row' }, toggle(k === 'front' ? 'Bohater na środku' : 'Akcenty klapek', L[k].hero, (v) => change((d) => { d.layers[k].hero = v; })), toggle('Wypełniaj puste miejsca', L[k].fill, (v) => change((d) => { d.layers[k].fill = v; })), btn('🎲 Inny układ', () => change((d) => { d.layers[k].seed = (d.layers[k].seed % 997) + 1; }))));
     return [
+      globalBox(),
       ...(artBox ? [artBox] : []),
       patt('front', 'Przód'), patt('back', 'Tył (cztery klapki)'),
       section('Obrzeże klapek',
@@ -733,6 +743,8 @@ const PANELS = {
         el('div', { class: 'two' }, TABS.filter(([k]) => !ALWAYS.includes(k)).map(([k, t]) => toggle(t, !S.ukryte.includes(k), (v) => setS((o) => { o.ukryte = v ? o.ukryte.filter((x) => x !== k) : [...o.ukryte, k]; }))))),
       section('Nano Banana',
         toggle('Przygotuj prompt po ankiecie w Start', S.prompt, (v) => setS((o) => { o.prompt = v; })),
+        select('Rozmiar po wczytaniu', S.proporcje, [['rysunek', 'Bez zniekształceń'], ['rozmiar', 'Zawsze mój domyślny']], (v) => setS((o) => { o.proporcje = v; })),
+        toggle('Po wczytaniu grafiki dopasuj grubość i gęstość do druku', S.dopasuj, (v) => setS((o) => { o.dopasuj = v; })),
         toggle('Pewne grafiki zapisuj od razu, bez okna dopasowania', S.pewne, (v) => setS((o) => { o.pewne = v; })),
         T('gemini', 'Adres Gemini', DEFAULTS.gemini)),
       el('section', { id: 'opt-dysk' }, el('h3', {}, 'Folder na Dysku Google'),
@@ -793,6 +805,38 @@ const PANELS = {
   },
 };
 
+// ---------- cala koperta ----------
+const G0 = { width: 1, density: 1, angle: 0, scale: 1, frame: 1 };
+function globalBox() {
+  const g = { ...G0, ...D.global }, pcf = (v) => Math.round(v * 100) + '%', set = (k) => (v) => change((d) => { d.global = { ...G0, ...d.global, [k]: v }; });
+  const moved = Object.keys(G0).some((k) => g[k] !== G0[k]);
+  return section('Cała koperta',
+    el('p', { class: 'hint' }, 'Zmienia naraz przód, tył, ramki, napisy i ozdoby. Ustawienia warstw niżej zostają.'),
+    btn('✨ Dopasuj automatycznie do druku', autoTune, 'b primary big'),
+    slider('Grubość linii', g.width, 0.8, 1.6, 0.05, set('width'), pcf),
+    slider('Gęstość', g.density, 0.6, 1.5, 0.05, set('density'), pcf),
+    slider('Ramki', g.frame, 0.9, 1.6, 0.05, set('frame'), pcf),
+    slider('Napisy i ozdoby', g.scale, 0.6, 1.6, 0.05, set('scale'), pcf),
+    slider('Kąt wzoru', g.angle, -90, 90, 5, set('angle'), (v) => v + '°'),
+    moved ? btn('Przywróć 100%', () => change((d) => { d.global = { ...G0 }; })) : null);
+}
+function fitInfo() {
+  const a = art2(D);
+  if (!a) return null;
+  const n = naturalSize(a, bedOf(D)), q = Math.round(100 * artGeo(a, D.size, bedOf(D)).squeeze), z = SIZES.find((x) => x.k === S.size) || SIZES[0];
+  return el('div', {}, el('p', { class: 'hint' + (q < 84 ? ' warn' : '') }, q < 84 ? `Przy ${D.size.W}×${D.size.H} mm klapki są miejscami ściśnięte do ${q}%, bo tyle mieści stół. Nic nie jest ucięte.` : `Proporcje rysunku są zachowane (${D.size.W}×${D.size.H} mm).`),
+    el('div', { class: 'row' }, D.size.W !== n.W ? btn(`Bez zniekształceń: ${n.W}×${n.H}`, () => change((d) => scaleTo(d, n.W, n.H))) : null, D.size.W !== z.W ? btn(`Pełny rozmiar: ${z.W}×${z.H}`, () => resize(z.W, z.H)) : null));
+}
+async function tuned(d) { const t = await call('tune', d); d.global = { ...G0, ...d.global, ...t.global }; return t; }
+async function autoTune() {
+  setBusy(true); toast('Szukam najlepszej grubości i gęstości…');
+  try {
+    const d = clone(D), t = await tuned(d), f = (l) => `cienkie ${Math.round(l.thin)} mm², zlane ${Math.round(l.gap)} mm², pełne plamy ${l.fat}`;
+    change((x) => { x.global = d.global; });
+    toast(t.global.width === 1 && t.global.density === 1 ? 'Już jest dobrze, nic nie zmieniam' : `Linie ${Math.round(t.global.width * 100)}%, gęstość ${Math.round(t.global.density * 100)}%. Było: ${f(t.before)}. Jest: ${f(t.after)}.`);
+  } catch (e) { toast(e.message); } finally { setBusy(false); }
+}
+
 // ---------- wspolne elementy opcji ----------
 const link = (href, t) => el('a', { href, target: '_blank', rel: 'noopener' }, t);
 // przycisk wymagajacy drugiego nacisniecia
@@ -806,7 +850,7 @@ function setBed(b) {
   change((d) => {
     d.bed = { ...b };
     const { W, H, dol } = d.size;
-    if (!fits(W, H, b)) { const m = maxSize(b, W / H); scaleTo(d, m.W, m.H); toast(`Koperta zmniejszona do ${m.W}×${m.H} mm, żeby zmieściła się na stole`); } else d.size.dol = W === 178 && H === 102 && dol === 55 ? 55 : autoDol(W, H, b);
+    if (!fits(W, H, b)) { const m = maxSize(b, W / H); scaleTo(d, m.W, m.H); toast(`Koperta zmniejszona do ${m.W}×${m.H} mm, żeby zmieściła się na stole`); } else d.size.dol = artDol(d, W, H) ?? (W === 178 && H === 102 && dol === 55 ? 55 : autoDol(W, H, b));
   });
 }
 function resize(W, H) {
@@ -951,13 +995,18 @@ function addToLibrary(entry) {
   library.unshift(e); saveLib(e); renderPanel();
   return e;
 }
+// przod trzyma tylko srodek, tyl tylko klapki: projekt jest dwa razy mniejszy
+function splitArt(a, k) {
+  const keep = (o) => o && Object.fromEntries(Object.entries(o).map(([n, v]) => [n, (n === 'srodek') === (k === 'front') ? v : []]));
+  return { ...a, panels: keep(a.panels), acc: keep(a.acc) };
+}
 // wynik importu -> projekt z nowym wzorem
 function designFrom(r, base) {
-  if (base) { const d = clone(base); d.name = r.name; for (const k of ['front', 'back']) if (d.layers[k].style === 'wlasny') Object.assign(d.layers[k], { art: r.art }); return d; }
+  if (base) { const d = clone(base); d.name = r.name; for (const k of ['front', 'back']) if (d.layers[k].style === 'wlasny') Object.assign(d.layers[k], { art: splitArt(r.art, k) }); return sizeForArt(d); }
   const d = fresh(D.occasion, 'wlasny');
   d.texts = [];
   d.reinforce = { corners: false, hinge: false, rosette: false };
-  for (const k of ['front', 'back']) Object.assign(d.layers[k], { fill: false, hero: false, art: r.art });
+  for (const k of ['front', 'back']) Object.assign(d.layers[k], { fill: false, hero: false, art: splitArt(r.art, k) });
   Object.assign(d.locks, { front: true, back: true, colors: true });
   const L = (h) => { const n = parseInt(h.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
   const { lace, tulle, accent } = r.colors;
@@ -969,24 +1018,49 @@ function designFrom(r, base) {
   } else d.colors = { tulle: tulle || d.colors.tulle, lace: lace || d.colors.lace, accent: accent || lace || d.colors.accent };
   if (accent) d.colorMode = 2;
   d.name = r.name;
-  return d;
+  return sizeForArt(d);
 }
 const idle = () => new Promise((res) => { const w = () => (building ? setTimeout(w, 120) : res()); setTimeout(w, 60); });
 // okno dopasowania; old = poprawiany wpis biblioteki
 async function importImage(start, old) {
   const r = await openImport(start, el);
   if (!r) return;
-  setDesign(designFrom(r, old?.design));
+  const d = designFrom(r, old?.design);
+  if (S.dopasuj) { setBusy(true); toast('Dopasowuję do druku…'); try { await tuned(d); } catch (e) { /* zostaje 100% */ } setBusy(false); }
+  const id = old?.id || uid();
+  d.lib = id;
+  setDesign(d);
   await idle();
-  const e = { name: r.name, design: clone(D), src: r.src, handles: r.handles, opts: r.opts, status: 'ok', why: '', dirty: true };
+  const e = { id, name: r.name, design: clone(D), src: r.src, handles: r.handles, opts: r.opts, status: 'ok', why: '', dirty: true };
   if (old) { Object.assign(old, e, { thumb: thumb(pair(DR, C(D), 480)) }); saveLib(old); renderPanel(); } else addToLibrary(e);
   toast('Zapisane w bibliotece. Możesz edytować.');
 }
 function openEntry(f) {
   if (f.status === 'check') { importImage({ src: f.src, handles: clone(f.handles), opts: clone(f.opts), name: f.name }, f); return; }
-  setDesign(f.design); toast('Otwarto: ' + f.name);
+  setDesign({ ...f.design, lib: f.id }); toast('Otwarto: ' + f.name);
 }
 const cleanName = (n) => n.replace(/\.\w+$/, '').replace(/^KS[_-]/i, '').replace(/[_-]?\d{8}$/, '').replace(/[_]+/g, ' ').trim().slice(0, 50) || 'Wzór';
+// wzory z wersji 1.0.0 mialy krzywe krawedzie i odsuniete klapki: licz je od nowa z zapisanego zdjecia
+async function upgradeOld() {
+  const isOld = (d) => ['front', 'back'].some((k) => d.layers[k].style === 'wlasny' && d.layers[k].art && d.layers[k].art.v !== 2);
+  const list = library.filter((f) => f.src && isOld(f.design));
+  if (!list.length) return;
+  let n = 0;
+  for (const f of list) {
+    toast(`Poprawiam zapisane wzory: ${n + 1} z ${list.length}…`);
+    try {
+      const r = await autoImport({ src: f.src, name: f.name, raw: true });
+      if (!r) continue;
+      const open = isOld(D) && (D.lib === f.id || D.name === f.name || D.name === f.design.name);
+      const fix = async (d) => { for (const k of ['front', 'back']) if (d.layers[k].style === 'wlasny') d.layers[k].art = splitArt(r.art, k); sizeForArt(d); if (S.dopasuj) await tuned(d); return d; };
+      const d = await fix(clone(f.design)), out = await call('build', d);
+      Object.assign(f, { design: d, src: r.src, handles: r.handles, opts: r.opts, status: r.sure ? 'ok' : 'check', why: r.why, thumb: thumb(pair(out.draw, C(d), 480)) });
+      saveLib(f); n++;
+      if (open) setDesign({ ...(await fix(clone(D))), lib: f.id });
+    } catch (e) { /* zostaje stara wersja */ }
+  }
+  renderPanel(); toast(`Poprawiono wzory ze zdjęć: ${n}`);
+}
 // plik (bajty) -> wpis biblioteki; projekt w PNG albo grafika do wektoryzacji
 async function entryFrom(u8, name, mime) {
   const meta = extract(u8);
@@ -998,7 +1072,9 @@ async function entryFrom(u8, name, mime) {
   try {
     const r = await autoImport({ src: url, name });
     if (!r) throw new Error('nie widać wzoru');
-    const d = designFrom(r), out = await call('build', d);
+    const d = designFrom(r);
+    if (S.dopasuj) await tuned(d);
+    const out = await call('build', d);
     return { name, design: d, src: r.src, handles: r.handles, opts: r.opts, ts: Date.now(), thumb: thumb(pair(out.draw, C(d), 480)), status: r.sure ? 'ok' : 'check', why: r.why };
   } finally { URL.revokeObjectURL(url); }
 }
@@ -1029,7 +1105,7 @@ async function takeFiles(files) {
     } catch (err) { bad++; }
   }
   setBusy(false);
-  if (files.length === 1 && last) setDesign(last.design);
+  if (files.length === 1 && last) setDesign({ ...last.design, lib: last.id });
   goTab('lib');
   toast(files.length === 1 ? (ok ? 'Dodano do biblioteki. Możesz edytować.' : 'Nie udało się wczytać obrazka (użyj PNG lub JPG)') : `Dodano: ${ok}${chk ? `, do zatwierdzenia: ${chk}` : ''}${bad ? `, nieudane: ${bad}` : ''}`);
 }
@@ -1319,6 +1395,7 @@ async function boot() {
   matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', applyLook);
   startPwa();
   await idle();
+  await upgradeOld();
   await takeShared();
   if (S.autoOdswiez && S.folder && S.klucz && navigator.onLine && !window.claude) refreshDrive(true);
 }

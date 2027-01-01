@@ -1,10 +1,10 @@
 // Import zdjecia rozlozonej koperty: dopasowanie 8 punktow -> maska -> kontury w ukladzie (u,v) paneli.
-import { rawLoops, loadImage } from './trace.js';
-import { ART_BOX, artToView } from './art.js';
+import { isoLoops, loadImage } from './trace.js';
+import { refine, canon, plan } from './fit.js';
 import { geom } from './format.js';
-import { KEYS, detectOutline, template, warp } from './outline.js';
+import { KEYS, SIDE, detectOutline, template } from './outline.js';
 
-const SIZE = { W: 178, H: 102, G: 3.5, dol: 55 };
+export const SIZE = { W: 178, H: 102, G: 3.5, dol: 55 };
 
 const GM = geom(SIZE), SZER = GM.s, TPL = template(SIZE, GM);
 const NAMES = { srodek: 'środek', gora: 'górna', dol: 'dolna', lewa: 'lewa', prawa: 'prawa' };
@@ -45,44 +45,88 @@ export function autoOptions(img) {
     const v = w * (n - w) * (s / w - (sum - s) / (n - w)) ** 2;
     if (v > best) { best = v; thr = i + 1; below = w; }
   }
-  return { mode: below < n / 2 ? 'ciemny' : 'jasny', thr, tol: 70, flat: false, lace: null, acc: null, thicken: 0.1, frame: true };
+  return { mode: below < n / 2 ? 'ciemny' : 'jasny', thr, tol: 70, flat: false, lace: null, acc: null, thicken: 0, frame: 'prosta' };
 }
 
-// 0 = tlo, 1 = koronka, 2 = akcent
-export function detect(img, o) {
-  const { w, h, px, gray, soft } = img, out = new Uint8Array(w * h);
+// pole wartosci: >0 tam, gdzie jest wzor danej barwy (1 = koronka, 2 = akcent)
+export function field(img, o, klass = 1) {
+  const { w, h, px, gray, soft } = img, out = new Float32Array(w * h);
   const dist = (i, c) => Math.hypot(px[i * 4] - c[0], px[i * 4 + 1] - c[1], px[i * 4 + 2] - c[2]);
   for (let i = 0; i < w * h; i++) {
-    if (px[i * 4 + 3] < 128) continue;
-    if (o.mode === 'kolor') {
+    let v;
+    if (px[i * 4 + 3] < 128) v = -60;
+    else if (o.mode === 'kolor') {
       const a = o.lace ? dist(i, o.lace) : 999, b = o.acc ? dist(i, o.acc) : 999;
-      if (Math.min(a, b) < o.tol) out[i] = a <= b ? 1 : 2;
+      v = klass === 1 ? Math.min(o.tol - a, b - a) : Math.min(o.tol - b, a - b);
     } else {
       const g = o.flat ? gray[i] - soft[i] + 165 * (o.mode === 'ciemny') + 90 * (o.mode === 'jasny') : gray[i];
-      if (o.mode === 'ciemny' ? g < o.thr : g > o.thr) out[i] = 1;
+      v = klass === 2 ? -60 : o.mode === 'ciemny' ? o.thr - g : g - o.thr;
     }
+    out[i] = Math.max(-90, Math.min(90, v || -0.01));
   }
   return out;
 }
+export function detect(img, o) {
+  const a = field(img, o, 1), b = o.mode === 'kolor' && o.acc ? field(img, o, 2) : null, out = new Uint8Array(a.length);
+  for (let i = 0; i < a.length; i++) out[i] = a[i] > 0 ? 1 : b && b[i] > 0 ? 2 : 0;
+  return out;
+}
 
-export function toArt(img, map, shape, klass, margin, keep) {
-  const res = {};
-  const at = (x, y) => (x < 0 || y < 0 || x >= img.w || y >= img.h ? 0 : map[y * img.w + x] === klass ? 1 : 0);
-  for (const [name, [u0, u1, v0, v1]] of Object.entries(ART_BOX)) {
-    const a = artToView(name, SIZE, u0, v0), b = artToView(name, SIZE, u1, v1), side = name === 'lewa' || name === 'prawa';
-    const wmm = side ? Math.abs(b[1] - a[1]) : Math.abs(b[0] - a[0]), hmm = side ? Math.abs(b[0] - a[0]) : Math.abs(b[1] - a[1]);
-    const nx = Math.round(wmm * 4), ny = Math.round(hmm * 4), W = nx + 4, H = ny + 4, m = new Uint8Array(W * H);
-    const to = warp(shape, name, TPL, margin, keep);
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-      const p = to(artToView(name, SIZE, u0 + (i + 0.5) / nx * (u1 - u0), v1 - (j + 0.5) / ny * (v1 - v0)));
-      if (!p) continue;
-      const xi = Math.floor(p[0] - 0.5), yi = Math.floor(p[1] - 0.5), fx = p[0] - 0.5 - xi, fy = p[1] - 0.5 - yi;
-      const s = at(xi, yi) * (1 - fx) * (1 - fy) + at(xi + 1, yi) * fx * (1 - fy) + at(xi, yi + 1) * (1 - fx) * fy + at(xi + 1, yi + 1) * fx * fy;
-      if (s >= 0.5) m[(j + 2) * W + i + 2] = 1;
+const PX = 6; // probek na milimetr
+const sampler = (f, w, h) => ([x, y]) => {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const at = (i, j) => (i < 0 || j < 0 || i >= w || j >= h ? -60 : f[j * w + i]);
+  return at(xi, yi) * (1 - fx) * (1 - fy) + at(xi + 1, yi) * fx * (1 - fy) + at(xi, yi + 1) * (1 - fx) * fy + at(xi + 1, yi + 1) * fx * fy;
+};
+// linie ramki rownolegle do krawedzi: na jakiej glebokosci (mm) i jak grube
+function bandsOf(polys, to, get) {
+  const all = [];
+  for (const [side, poly] of Object.entries(polys)) {
+    const c = poly.reduce((a, q) => [a[0] + q[0] / poly.length, a[1] + q[1] / poly.length], [0, 0]), edges = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (L < 18) continue;
+      const t = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+      let n = [t[1], -t[0]];
+      if (n[0] * (c[0] - a[0]) + n[1] * (c[1] - a[1]) < 0) n = [-n[0], -n[1]];
+      const cov = [];
+      for (let q = 0; q < 90; q++) { let s = 0; for (let k = 0; k < 60; k++) { const u = L * (0.16 + 0.68 * k / 59), v = 0.05 + q * 0.1; if (get(to[side]([a[0] + t[0] * u + n[0] * v, a[1] + t[1] * u + n[1] * v])) > 0) s++; } cov.push(s / 60); }
+      edges.push(cov);
     }
-    res[name] = rawLoops({ m, W, H }, 0.8, 14).map((l) => l.map(([x, y]) => [+(u0 + (x - 2) / nx * (u1 - u0)).toFixed(4), +(v1 - (y - 2) / ny * (v1 - v0)).toFixed(4)]));
+    if (!edges.length) continue;
+    const med = edges[0].map((_, q) => { const v = edges.map((e) => e[q]).sort((a, b) => a - b); return v[v.length >> 1]; }), run = [];
+    for (let q = 0, from = -1; q <= 90; q++) { const on = q < 90 && med[q] > 0.6; if (on && from < 0) from = q; if (!on && from >= 0) { if (q - from >= 2) run.push([from * 0.1, q * 0.1]); from = -1; } }
+    // wzor moze przypadkiem wygladac jak linia: licza sie tylko linie blisko krawedzi
+    const ok = []; for (const r of run) if (r[0] < (ok.length ? ok[ok.length - 1][1] + 4 : 1) && r[1] - r[0] < 4 && ok.length < 3) ok.push(r);
+    all.push(ok);
   }
-  return res;
+  const n = all.map((a) => a.length).sort((a, b) => a - b)[all.length >> 1] || 0, same = all.filter((a) => a.length === n);
+  return Array.from({ length: n }, (_, i) => [0, 1].map((k) => +(same.reduce((s, a) => s + a[i][k], 0) / same.length).toFixed(2)));
+}
+
+export function toArt(img, shape, o) {
+  const pl = plan(shape), two = o.acc && o.mode === 'kolor', W = SIZE.W, H = W / pl.nat.ratio;
+  const f1 = sampler(field(img, o, 1), img.w, img.h), f2 = two ? sampler(field(img, o, 2), img.w, img.h) : null;
+  const any = two ? (p) => Math.max(f1(p), f2(p)) : f1;
+  const art = { v: 2, nat: pl.nat, panels: {}, acc: two ? {} : null, poly: pl.poly, bands: [], frame: o.frame || 'prosta', thicken: o.thicken };
+  const mm = {}, to = {};
+  for (const k of Object.keys(pl.poly)) {
+    // skala probkowania w mm: taka jak na kopercie szerokosci 178
+    const sx = k === 'srodek' || k === 'gora' || k === 'dol' ? W / 2 : H / 2, sy = k === 'srodek' ? H / 2 : pl.nat[k] * 2 * sx;
+    mm[k] = pl.poly[k].map(([u, v]) => [u * sx, v * sy]);
+    to[k] = ([x, y]) => pl.to[k]([x / sx, y / sy]);
+    const xs = mm[k].map((p) => p[0]), ys = mm[k].map((p) => p[1]), x0 = Math.min(...xs) - 1, y1 = Math.max(...ys) + 1, nx = Math.ceil((Math.max(...xs) + 1 - x0) * PX), ny = Math.ceil((y1 - Math.min(...ys) + 1) * PX);
+    const trace = (get) => {
+      const f = new Float32Array(nx * ny).fill(-60);
+      for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) f[j * nx + i] = get(to[k]([x0 + i / PX, y1 - j / PX])) || -0.01;
+      return isoLoops(f, nx, ny, 0.08 * PX, 0.5 * PX * PX, 0.2 * PX * PX).map((l) => l.map(([i, j]) => [+((x0 + i / PX) / sx).toFixed(5), +((y1 - j / PX) / sy).toFixed(5)]));
+    };
+    const name = Object.keys(SIDE).find((n) => SIDE[n] === k);
+    art.panels[name] = trace(f1);
+    if (two) art.acc[name] = trace(f2);
+  }
+  art.bands = bandsOf(mm, to, any);
+  return { art };
 }
 
 const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
@@ -101,7 +145,7 @@ function meanColor(img, map, shape, klass) {
 
 // zdjecie -> plotno z marginesem w kolorze tla, zeby punkty przy krawedzi dalo sie chwycic
 function toPage(source, { turn = 0, flip = false, raw = false } = {}) {
-  const k = raw ? 1 : Math.min(1, 1200 / Math.max(source.width, source.height)), w = Math.round(source.width * k), ht = Math.round(source.height * k);
+  const k = raw ? 1 : Math.min(1, 1800 / Math.max(source.width, source.height)), w = Math.round(source.width * k), ht = Math.round(source.height * k);
   const pad = raw ? 0 : Math.round(Math.max(w, ht) * 0.035), n = document.createElement('canvas');
   n.width = (turn ? ht : w) + 2 * pad; n.height = (turn ? w : ht) + 2 * pad;
   const c = n.getContext('2d', { willReadFrequently: true }), edge = document.createElement('canvas').getContext('2d');
@@ -114,12 +158,13 @@ function toPage(source, { turn = 0, flip = false, raw = false } = {}) {
   c.drawImage(source, -w / 2, -ht / 2, w, ht);
   return { cv: n, img: prepare(c.getImageData(0, 0, n.width, n.height)) };
 }
+const full = (img, o) => { const a = field(img, o, 1); if (o.mode === 'kolor' && o.acc) { const b = field(img, o, 2); for (let i = 0; i < a.length; i++) a[i] = Math.max(a[i], b[i]); } return a; };
 function findShape(img, o) {
   const r = detectOutline(detect(img, o), img.w, img.h), base = defaultShape(img.w, img.h);
-  if (!r) return { h: base, method: 'brak', missing: KEYS.slice() };
-  const missing = KEYS.filter((n) => !r.shape[n]), h = r.shape;
-  for (const n of missing) h[n] = base[n];
-  return { h, method: r.method, missing };
+  if (!r) return { h: base, method: 'brak', missing: KEYS.slice(), bad: [] };
+  const missing = KEYS.filter((n) => !r.shape[n]), { shape, bad } = refine(full(img, o), img.w, img.h, r.shape);
+  for (const n of missing) shape[n] = base[n];
+  return { h: shape, method: r.method, missing, bad };
 }
 // maska obrysu i udzial wzoru poza nim
 function insideMask(img, h) {
@@ -131,23 +176,23 @@ function insideMask(img, h) {
   return x.getImageData(0, 0, img.w, img.h).data;
 }
 function result(name, cv, img, map, h, o) {
-  const margin = o.frame ? 6 : 0.4, two = o.acc && o.mode === 'kolor';
-  const panels = toArt(img, map, h, 1, margin, o.keep), acc = two ? toArt(img, map, h, 2, margin, o.keep) : null;
-  if (!Object.values(panels).some((l) => l.length)) return null;
+  const { art } = toArt(img, h, o);
+  if (!Object.values(art.panels).some((l) => l.length)) return null;
   return {
-    name, handles: h, opts: o, src: cv.toDataURL('image/jpeg', 0.85), art: { panels, acc, thicken: o.thicken, frame: o.frame },
-    colors: { lace: meanColor(img, map, h, 1), accent: acc ? meanColor(img, map, h, 2) : null, tulle: meanColor(img, map, h, 0) },
+    name, handles: h, opts: o, src: cv.toDataURL('image/jpeg', 0.9), art,
+    colors: { lace: meanColor(img, map, h, 1), accent: art.acc ? meanColor(img, map, h, 2) : null, tulle: meanColor(img, map, h, 0) },
   };
 }
 // import bez okna: zwraca projekt i ocene, czy obrys jest pewny
-export async function autoImport({ src, name, frame = false }) {
-  const { cv, img } = toPage(await loadImage(src)), o = { ...autoOptions(img), frame };
-  const { h, method, missing } = findShape(img, o), map = detect(img, o), ins = insideMask(img, h);
+export async function autoImport({ src, name, frame = 'prosta', opts, raw = false }) {
+  const { cv, img } = toPage(await loadImage(src), { raw }), o = { ...autoOptions(img), ...opts, frame };
+  const { h, method, missing, bad } = findShape(img, o), map = detect(img, o), ins = insideMask(img, h);
   let n = 0, out = 0;
   for (let i = 0; i < map.length; i++) if (map[i]) { n++; if (ins[i * 4 + 3] <= 100) out++; }
   const why = [], share = n / map.length;
   if (method === 'brak' || method === 'szacunek') why.push('obrys niepewny');
   if (missing.length && method !== 'brak') why.push('brak klapki: ' + missing.map((k) => NAMES[k]).join(', '));
+  if (bad.length) why.push('niepewna krawędź: ' + bad.map((k) => NAMES[k]).join(', '));
   if (n && out / n > 0.015) why.push(`${(100 * out / n).toFixed(1)}% wzoru poza obrysem`);
   if (share < 0.02 || share > 0.5) why.push('wzór za blady albo za ciemny');
   const r = result(name, cv, img, map, h, o);
@@ -159,11 +204,11 @@ export async function openImport({ src, handles, opts, name }, el) {
   let cv = document.createElement('canvas'), img, h = upgrade(handles), o = opts, map, drag = null, pick = null, layer, found = '';
   const setImage = async (source, turn = 0, flip = false) => { ({ cv, img } = toPage(source, { turn, flip, raw: source === cv || !!handles })); };
   await setImage(await loadImage(src));
-  o = o || { ...autoOptions(img), frame: false };
+  o = o ? { ...o, frame: typeof o.frame === 'string' ? o.frame : 'prosta' } : autoOptions(img);
   const auto = () => {
     const r = findShape(img, o);
     h = r.h;
-    found = r.method === 'brak' ? 'Nie rozpoznałem obrysu, ustaw punkty ręcznie.' : r.missing.length ? `Nie znalazłem klapki: ${r.missing.map((n) => NAMES[n]).join(', ')}. Popraw jej punkty.` : r.method === 'szacunek' ? 'Obrys oszacowany, sprawdź punkty.' : 'Obrys wykryty automatycznie. Możesz poprawić punkty.';
+    found = r.bad.length ? `Sprawdź krawędzie: ${r.bad.map((n) => NAMES[n]).join(', ')}.` : r.method === 'brak' ? 'Nie rozpoznałem obrysu, ustaw punkty ręcznie.' : r.missing.length ? `Nie znalazłem klapki: ${r.missing.map((n) => NAMES[n]).join(', ')}. Popraw jej punkty.` : r.method === 'szacunek' ? 'Obrys oszacowany, sprawdź punkty.' : 'Obrys wykryty automatycznie. Możesz poprawić punkty.';
   };
   if (!h) auto();
 
@@ -270,11 +315,10 @@ export async function openImport({ src, handles, opts, name }, el) {
         o.acc ? button('Usuń drugi', () => { o.acc = null; controls(); recompute(); }) : null),
       o.mode === 'kolor' ? range('Tolerancja koloru', 'tol', 20, 160, 5, (v) => v, true) : range('Próg', 'thr', 10, 250, 2, (v) => v, true),
       o.mode !== 'kolor' ? check('Wyrównaj cienie (zdjęcie aparatem)', 'flat', true) : el('span', {}),
-      range('Pogrubienie linii', 'thicken', 0, 0.6, 0.05, (v) => '+' + v.toFixed(2) + ' mm'),
-      check('Nie rozciągaj rysunku (zachowaj proporcje, mogą zostać puste brzegi)', 'keep'),
-      check('Dodaj wzmocnioną ramkę programu (rysunek zmniejszy się, żeby zmieścić się w środku)', 'frame'),
+      el('label', { class: 'sel' }, el('span', {}, 'Ramka'), el('select', { onchange: (e) => { o.frame = e.target.value; } }, [['prosta', 'Prosta, w miejscu ramki z obrazka'], ['mocna', 'Wzmocniona ramka programu'], ['obraz', 'Dokładnie jak na obrazku']].map(([v, t]) => { const x = el('option', { value: v }, t); x.selected = v === o.frame; return x; }))),
       el('div', { class: 'row' },
         button('✨ Wykryj obrys', () => { auto(); recompute(); }, 'b primary'),
+        button('🧲 Dociągnij punkty do ramki', () => { const r = refine(full(img, o), img.w, img.h, h); h = r.shape; found = r.bad.length ? `Nie znalazłem prostej krawędzi: ${r.bad.map((n) => NAMES[n]).join(', ')}.` : 'Punkty dociągnięte do ramki.'; recompute(); }),
         button('Obróć 90°', async () => { await setImage(cv, 1); auto(); recompute(); }),
         button('Odbij lustrzanie', async () => { await setImage(cv, 0, true); auto(); recompute(); }),
         button('Szablon od nowa', () => { h = defaultShape(img.w, img.h); found = ''; recompute(); })));

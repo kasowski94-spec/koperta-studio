@@ -115,3 +115,37 @@ function normalize(loops) {
   const k = 1 / Math.max(x1 - x0, y1 - y0);
   return loops.map((l) => l.map(([x, y]) => [+((x - (x0 + x1) / 2) * k).toFixed(4), +(-(y - (y0 + y1) / 2) * k).toFixed(4)]));
 }
+
+// gladkie kontury z pola wartosci (>0 = tusz): polozenie krawedzi liczone miedzy pikselami
+export function isoLoops(f, W, H, eps = 0.25, minIsland = 20, minHole = 9) {
+  const next = new Map(), T = (i, j) => 2 * (j * W + i), L = (i, j) => 2 * (j * W + i) + 1;
+  for (let j = 0; j + 1 < H; j++) for (let i = 0; i + 1 < W; i++) {
+    const a = f[j * W + i], b = f[j * W + i + 1], c = f[(j + 1) * W + i + 1], d = f[(j + 1) * W + i];
+    const k = (a > 0 ? 1 : 0) | (b > 0 ? 2 : 0) | (c > 0 ? 4 : 0) | (d > 0 ? 8 : 0);
+    if (!k || k === 15) continue;
+    const t = T(i, j), r = L(i + 1, j), m = T(i, j + 1), l = L(i, j), on = a + b + c + d > 0;
+    switch (k) {
+      case 1: next.set(l, t); break; case 2: next.set(t, r); break; case 4: next.set(r, m); break; case 8: next.set(m, l); break;
+      case 3: next.set(l, r); break; case 6: next.set(t, m); break; case 12: next.set(r, l); break; case 9: next.set(m, t); break;
+      case 7: next.set(l, m); break; case 14: next.set(t, l); break; case 13: next.set(r, t); break; case 11: next.set(m, r); break;
+      case 5: if (on) { next.set(r, t); next.set(l, m); } else { next.set(l, t); next.set(r, m); } break;
+      case 10: if (on) { next.set(t, l); next.set(m, r); } else { next.set(t, r); next.set(m, l); } break;
+    }
+  }
+  const pt = (e) => { const q = e >> 1, i = q % W, j = (q / W) | 0, a = f[q], b = e & 1 ? f[q + W] : f[q + 1], t = a / (a - b); return e & 1 ? [i, j + t] : [i + t, j]; };
+  const loops = [];
+  while (next.size) {
+    const first = next.keys().next().value;
+    let e = first, p = [];
+    do { const n = next.get(e); next.delete(e); p.push(pt(e)); e = n; } while (e !== undefined && e !== first && next.has(e));
+    if (p.length < 6) continue;
+    // wygladzanie bez kurczenia (Taubin)
+    for (let it = 0; it < 4; it++) for (const k of [0.5, -0.52]) { const n = p.length; p = p.map((q, i) => { const a = p[(i + n - 1) % n], b = p[(i + 1) % n]; return [q[0] + k * ((a[0] + b[0]) / 2 - q[0]), q[1] + k * ((a[1] + b[1]) / 2 - q[1])]; }); }
+    let A = 0;
+    for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; A += a[0] * b[1] - b[0] * a[1]; }
+    if (Math.abs(A / 2) < (A < 0 ? minIsland : minHole)) continue;
+    const half = p.length >> 1, s = dp(p.slice(0, half + 1), eps).slice(0, -1).concat(dp(p.slice(half).concat([p[0]]), eps).slice(0, -1));
+    if (s.length >= 3) loops.push(s);
+  }
+  return loops;
+}

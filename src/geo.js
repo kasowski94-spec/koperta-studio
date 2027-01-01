@@ -41,6 +41,7 @@ export function orient(contours) {
     return (depth % 2 === 0) === (a > 0) ? c : c.slice().reverse();
   });
 }
+export const polyPos = (contours) => track(new CS(contours, 'Positive'));
 export const polyEO = (contours) => track(new CS(orient(contours), 'Positive'));
 export function circlePts(c, r, n) {
   n = n || Math.max(12, Math.min(64, Math.round(r * 5)));
