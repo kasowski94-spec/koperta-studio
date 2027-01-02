@@ -26,15 +26,18 @@ ${css}</style>
 </head>
 <body>
 <div id="app">
-<header><span class="logo">Koperta Studio</span><input id="name" aria-label="Nazwa projektu"><button class="ib" id="undo" title="Cofnij" aria-label="Cofnij">↶</button><button class="ib" id="redo" title="Ponów" aria-label="Ponów">↷</button><button class="ib" id="fav" title="Do ulubionych" aria-label="Do ulubionych">♥</button></header>
+<header><span class="logo">Koperta Studio</span><input id="name" aria-label="Nazwa projektu"><button class="ib" id="undo" title="Cofnij" aria-label="Cofnij"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"/></svg></button><button class="ib" id="redo" title="Ponów" aria-label="Ponów"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"/></svg></button><button class="ib" id="fav" title="Do ulubionych" aria-label="Do ulubionych"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.500 2.600C19.500 15.400 12 20 12 20z"/></svg></button><button class="b primary" id="go">Pobierz</button></header>
 <main id="stage">
-<div id="views"><button data-v="pair">Przód i tył</button><button data-v="front">Przód</button><button data-v="back">Tył</button><button data-v="3d">Składanie 3D</button><button data-v="bed">Stół</button></div>
+<div id="views" class="seg" role="group" aria-label="Widok"><button data-v="front">Przód</button><button data-v="back">Tył</button><button data-v="pair">Oba</button><button data-v="3d">3D</button><button data-v="bed">Stół</button></div>
 <div id="canvases"></div>
 <div id="three-wrap" hidden><div id="three"></div><div class="bar3d"><button class="b" id="fold">Złóż</button><input type="range" id="foldr" min="0" max="100" value="0" aria-label="Stopień złożenia"><button class="b" id="card">Zaproszenie</button><button class="b" data-look="przod">Przód</button><button class="b" data-look="tyl">Wnętrze / tył</button><button class="b" data-look="skos">Skos</button></div></div>
-<div class="status"><span id="busy" aria-hidden="true"></span><button class="chip" id="chip"></button></div>
+<div id="toolbar" hidden></div>
+<div class="status"><div id="zoom"><button id="mark" aria-pressed="false" title="Zaznacz zbyt pełne miejsce" aria-label="Zaznacz pustkę"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 108 8M12 9a3 3 0 103 3M19 2v6M16 5h6"/></svg></button><button id="zout" aria-label="Pomniejsz">−</button><button id="zoomv" aria-label="Przywróć 100%">100%</button><button id="zin" aria-label="Powiększ">+</button></div><span class="grow"></span><span id="busy" aria-hidden="true"></span><button class="chip" id="chip"></button></div>
 </main>
-<nav id="tabs" role="tablist"></nav>
+<div id="grip" role="separator" aria-orientation="horizontal" aria-label="Wysokość podglądu" tabindex="0"></div>
+<div id="tabs" role="tablist"></div>
 <div id="panel"></div>
+<nav id="nav" aria-label="Etapy pracy"></nav>
 </div>
 <div id="toast" role="status"></div>
 <script>

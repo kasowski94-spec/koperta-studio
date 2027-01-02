@@ -170,12 +170,12 @@ export function detectOutline(map, w, h) {
 // ---------- dopasowanie ksztaltow ----------
 // ksztalty szablonu w widoku (y w gore); panel 'prawa' (wydruk) jest w widoku po lewej
 export function template(size, g) {
-  const { s, T } = g, { W, H, G, dol } = size, a = W / 2, b = H / 2 + G, tip = s - a, low = b + dol;
-  const side = [[a + G, -H / 2], [a + G, H / 2], [s - H / 2, H / 2], [s, 0], [s - H / 2, -H / 2]];
+  const { s, T } = g, { W, H, G, dol } = size, a = W / 2, b = H / 2 + G, tip = s - a, low = b + dol, h = H / 2, x = a + G, e = Math.max(0, h + g.ss - g.side), w = g.reach - dol, k = Math.max(0, g.ss), j = h + Math.min(0, g.ss);
+  const side = [[x, -j], [x, j], ...(k ? [[x + k, h]] : []), ...(e > 0.05 ? [[x + g.side, e], [x + g.side, -e]] : [[x + g.side, 0]]), ...(k ? [[x + k, -h]] : [])];
   return {
     srodek: [[-a, H / 2], [a, H / 2], [a, -H / 2], [-a, -H / 2]],
     gora: [[-a, b], [a, b], [a, Math.max(b, tip)], [0, T], [-a, Math.max(b, tip)]],
-    dol: [[-a, -b], [a, -b], [a, -Math.max(b, tip)], [s - low, -low], [low - s, -low], [-a, -Math.max(b, tip)]],
+    dol: [[-a, -b], [a, -b], [a, -b - g.sb], [w, -low], [-w, -low], [-a, -b - g.sb]],
     lewa: side,
     prawa: side.map(([x, y]) => [-x, y]),
   };

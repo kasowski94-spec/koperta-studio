@@ -6,7 +6,7 @@ const wasm = await Module(); wasm.setup(); E.G.initGeo(wasm);
 for (const [n,f] of [['poiret','PoiretOne-Regular'],['cormorant','CormorantGaramond'],['vibes','GreatVibes-Regular']]) { const b=fs.readFileSync(`assets/${f}.sub.ttf`); E.setFont(n,b.buffer.slice(b.byteOffset,b.byteOffset+b.length)); }
 const R=E.G.rng(5), pick=a=>a[Math.floor(R()*a.length)], S=Object.keys(STYLES), O=Object.keys(OCCASIONS);
 let bad=0, warns={};
-const sizes=[[178,102,55],[140,80,40],[190,106,70],[150,115,60],[185,90,45]];
+const sizes=[[178,102,55],[140,80,40],[178,102,70],[150,115,60],[185,90,45]];
 const FROM=+process.argv[2]||0, TO=+process.argv[3]||45;
 for(let i=0;i<TO;i++){
  const [W,H,dol]=sizes[i%5];

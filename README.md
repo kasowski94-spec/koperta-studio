@@ -11,6 +11,9 @@ Instalacja: Android i Windows (Chrome, Edge): menu ⋮ → „Zainstaluj aplikac
 - 10 rozmiarów kopert, stoły drukarek od 180 do 350 mm (domyślnie Creality K1C), jeden lub dwa kolory
 - prompt do Nano Banana z ankiety i pusty szablon koperty
 - biblioteka z grafik: obrys wykrywa się sam; przycisk „Odśwież” pobiera nowe z folderu na Dysku Google
+- zakład boków i dołu 5 mm, linie rysunków łączone na szwach złożonej koperty
+- pełne plamy same zamieniają się w kontur; miejsca do otwarcia można też zaznaczyć palcem na podglądzie
+- automatyczne dopasowanie grubości i gęstości aż do czystej kontroli, powiększanie podglądu
 - eksport 3MF z pauzą na tiul, STL, SVG, PNG, JSON; kontrola geometrii i G-code
 
 Projekty zostają na Twoim urządzeniu. Program nie ma serwera ani statystyk.
@@ -21,6 +24,7 @@ npm install
 node build.mjs          # wynik: dist/pwa
 cp -r dist/pwa/. docs/  # GitHub Pages publikuje katalog docs
 node test/sizes.mjs     # każdy rozmiar w każdym stylu
+node test/auto.mjs 24   # losowe trudne projekty: po dopasowaniu bez uwag
 ```
 Przy wydaniu podnieś `version` w `package.json`.
 

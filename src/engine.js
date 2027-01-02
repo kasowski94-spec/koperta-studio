@@ -3,7 +3,9 @@ import { STYLES, OCCASIONS } from './styles.js';
 import { MOTIFS } from './motifs.js';
 import { artToPrint, artGeo } from './art.js';
 import { geom, bedOf, bedS, fits, ROZ } from './format.js';
-import { SIDE2 } from './art.js';
+import { template } from './outline.js';
+import { connectors } from './seam.js';
+import { repair } from './repair.js';
 import opentype from 'opentype.js';
 
 const { U, disc, line, ring, rect, poly, pol } = G;
@@ -19,17 +21,16 @@ export function layout(d) {
   const { W, H, G: g, dol } = d.size, bed = bedOf(d), gm = geom(d.size, bed), { s } = gm;
   if (!fits(W, H, bed)) throw new Error(`Koperta ${W}×${H} mm nie mieści się na stole ${bed.x}×${bed.y}. Wybierz mniejszą albo większy stół.`);
   const romb = poly([[s, 0], [0, s], [-s, 0], [0, -s]]);
+  const tp = template(d.size, gm); // boki i dol: staly zaklad na skosach
   const P = {
     srodek: rect(-W / 2, -H / 2, W / 2, H / 2),
     gora: romb.intersect(gm.T < s - 0.01 ? poly([[-W / 2, gm.hinge], [W / 2, gm.hinge], [gm.half, gm.hinge + gm.sh], [0, gm.T], [-gm.half, gm.hinge + gm.sh]]) : rect(-W / 2, H / 2 + g, W / 2, s)),
-    dol: romb.intersect(rect(-W / 2, -H / 2 - g - dol, W / 2, -H / 2 - g)),
-    lewa: romb.intersect(rect(-s, -H / 2, -W / 2 - g, H / 2)),
-    prawa: romb.intersect(rect(W / 2 + g, -H / 2, s, H / 2)),
+    dol: poly(tp.dol), lewa: poly(tp.lewa.map(([x, y]) => [-x, y])), prawa: poly(tp.lewa),
   };
   // klapki z obrazka maja wlasny, dokladny ksztalt
   const art = d.layers?.back.style === 'wlasny' && d.layers.back.art?.v === 2 ? d.layers.back.art : null;
   const ag = art ? artGeo(art, d.size, bed) : null, full = poly([[bedS(bed), 0], [0, bedS(bed)], [-bedS(bed), 0], [0, -bedS(bed)]]);
-  if (ag) for (const n of ['gora', 'dol', 'lewa', 'prawa']) { const k = SIDE2[n]; if (ag.poly[k]) P[n] = poly(ag.poly[k].map(([x, y]) => [-x, y])).intersect(full); }
+  if (ag?.poly.gora) P.gora = poly(ag.poly.gora.map(([x, y]) => [-x, y])).intersect(full);
   // fold: widok <-> wydruk (przeksztalcenia samoodwrotne)
   const F = {
     srodek: [-1, 1, 0, 0], lewa: [-1, 1, -(W + g), 0], prawa: [-1, 1, W + g, 0],
@@ -44,7 +45,7 @@ export function layout(d) {
   const vtip = P.gora.bounds().max[1], hinge = H / 2 + g;
   const rr = Math.max(Math.hypot(MAGNES.a, MAGNES.b) / 2, BLASZKA.d / 2) + 1.8;
   const off = art ? (ROZ + 4.6) / Math.sin(Math.atan2(W / 2, vtip - hinge)) : gm.off;
-  const dolD = ag ? ag.D.dol || dol : dol;
+  const dolD = dol;
   let vm = vtip - off, dd = H - (vm - hinge);
   if (!(dd >= rr + 1 && dd <= dolD - rr - 1)) { dd = Math.min(Math.max(dd, rr + 1), dolD - rr - 1); vm = hinge + H - dd; }
   return { P, F, anchor, zap: { gora: [0, vm], dol: [0, -H / 2 - g - dd] }, rr, vtip, gm, bed, ag };
@@ -281,7 +282,32 @@ export function build(d0, opts = {}) {
 
   const edgeKind = d.layers.frame.style === 'auto' ? stB.edge : d.layers.frame.style;
   const rosKind = d.layers.rosette.type === 'auto' ? stB.rozeta : d.layers.rosette.type;
-  const parts = {}, empties = [], hold = {};
+  const parts = {}, empties = [], hold = {}, auto = d.auto !== false;
+  let voids = 0, miss = 0;
+  // rysunek z obrazka w jednym panelu: ksztalt, strefa bez ramki i sama ramka
+  const artOf = (name) => {
+    const isF = name === 'srodek', ly = d.layers[isF ? 'front' : 'back'], art = ly.style === 'wlasny' ? ly.art : null, panel = P[name], fr = d.layers.frame;
+    if (art?.v !== 2) return null;
+    const bands = art.bands || [], last = bands[bands.length - 1], mode = bands.length || art.frame === 'obraz' ? art.frame : 'mocna';
+    const prog = 1.7 * fr.width + 2.5 + 0.9; // glebokosc ramki programu
+    const artMap = lay.ag && ly === d.layers.back ? lay.ag : artGeo(art, d.size, lay.bed);
+    let depth = 0, frame = null;
+    if (mode === 'prosta') { frame = straightFrame(panel, bands, fr.width); depth = Math.max((last[0] + last[1]) / 2, frame.used - 0.35); } else if (mode === 'mocna') depth = Math.max(last ? last[1] + 0.15 : 0, prog - 0.35);
+    else frame = { g: G.empty() };
+    const clip = depth ? panel.offset(-depth, 'Miter', 3) : panel, get = (l) => (clip.isEmpty() ? G.empty() : artShape2(l, name, artMap, ly, art.thicken, opts.rough, hold).intersect(clip));
+    return { a: get(art.panels[name]), b: get(art.acc?.[name]), depth, frame };
+  };
+  const arts = {}, joins = { dol: [], lewa: [], prawa: [] };
+  for (const n of PANELS) if (!opts.only || opts.only.includes(n)) arts[n] = artOf(n);
+  // szwy: linie klapki dolnej i bocznych spotykaja sie na skosach
+  if (arts.dol && arts.lewa && arts.prawa && d.szwy !== false) {
+    const q = Math.SQRT1_2, { sb } = lay.gm, full = (n) => fold(U([arts[n].a, arts[n].b]), F[n]);
+    const low = full('dol'), w = Math.max(MINW, 1.15 * d.layers.back.width);
+    for (const [n, x] of [['lewa', -1], ['prawa', 1]]) {
+      const list = connectors(low, full(n), { O: [x * W / 2, -H / 2 + sb], t: [-x * q, q], n: [-x * q, -q], L: (d.size.dol - sb) / q, f: arts.dol.depth, w });
+      for (const g of list) { joins.dol.push(fold(g, F.dol)); joins[n].push(fold(g, F[n])); }
+    }
+  }
   for (const name of PANELS) {
     if (opts.only && !opts.only.includes(name)) { parts[name] = { lace: G.empty(), acc: G.empty() }; continue; }
     const panel = P[name], f = F[name], isF = name === 'srodek';
@@ -293,7 +319,7 @@ export function build(d0, opts = {}) {
     const keep = user[name].map((u) => u.g.offset(2.2, 'Round'));
     if (keep.length) area = area.subtract(U(keep.map((k) => G.polyEO(k.toPolygons().filter((c) => G.area2(c) > 0)))));
     const lace = [], acc = [];
-    const take = (items, clip, xf) => {
+    const take = (items, clip, xf, cut) => {
       const cb = clip.isEmpty() ? null : clip.bounds();
       if (!cb) return;
       for (const e of items) {
@@ -302,7 +328,7 @@ export function build(d0, opts = {}) {
         if (b.max[0] < cb.min[0] || b.min[0] > cb.max[0] || b.max[1] < cb.min[1] || b.min[1] > cb.max[1]) continue;
         const c = g.intersect(clip);
         if (c.isEmpty()) continue;
-        if (e.trim) {
+        if (e.trim || cut) {
           for (const p of G.components(c)) if (p.area() >= 4) (e.ac ? acc : lace).push(p);
         } else if (c.area() >= 0.93 * g.area()) (e.ac ? acc : lace).push(c);
       }
@@ -314,7 +340,7 @@ export function build(d0, opts = {}) {
       // akcent klapki (bohater tylu)
       const fl = mk(d.layers.back, 10 + PANELS.indexOf(name));
       let fzone = G.empty();
-      if (d.layers.back.hero !== false && !user[name].length) {
+      if (name === 'gora' && d.layers.back.hero !== false && !user[name].length) {
         const a = anchor[name], c = [a[0], a[1]];
         if (name === 'gora') c[1] = a[1] + 3;
         if (name === 'dol') c[1] = -H / 2 + 14;
@@ -324,25 +350,16 @@ export function build(d0, opts = {}) {
         fzone = s.isEmpty() ? s : fold(s.offset(2.2, 'Round'), f);
         take(fl.items, area, true);
       }
-      take(back.items, fzone.isEmpty() ? area : area.subtract(fzone), true);
+      take(back.items, fzone.isEmpty() ? area : area.subtract(fzone), true, name !== 'gora');
     }
     // wzor z obrazka
     const ly = d.layers[isF ? 'front' : 'back'], art = ly.style === 'wlasny' ? ly.art : null;
     let artFrame = null;
     if (art?.v === 2) {
-      const bands = art.bands || [], last = bands[bands.length - 1], mode = bands.length || art.frame === 'obraz' ? art.frame : 'mocna';
-      const prog = 1.7 * fr.width + 2.5 + 0.9; // glebokosc ramki programu
-      const artMap = lay.ag && ly === d.layers.back ? lay.ag : artGeo(art, d.size, lay.bed);
-      let depth = 0;
-      if (mode === 'prosta') { artFrame = straightFrame(panel, bands, fr.width); depth = Math.max((last[0] + last[1]) / 2, artFrame.used - 0.35); } else if (mode === 'mocna') depth = Math.max(last ? last[1] + 0.15 : 0, prog - 0.35);
-      let clip = depth ? panel.offset(-depth, 'Miter', 3) : panel;
-      if (keep.length && !clip.isEmpty()) clip = clip.subtract(U(keep));
-      if (!clip.isEmpty()) {
-        const a = artShape2(art.panels[name], name, artMap, ly, art.thicken, opts.rough, hold).intersect(clip), b = artShape2(art.acc?.[name], name, artMap, ly, art.thicken, opts.rough, hold).intersect(clip);
-        if (!a.isEmpty()) lace.push(a);
-        if (!b.isEmpty()) acc.push(b);
-      }
-      if (mode === 'obraz') artFrame = { g: G.empty() };
+      const A = arts[name], un = (g) => (keep.length && !g.isEmpty() ? g.subtract(U(keep)) : g);
+      artFrame = A.frame;
+      for (const [g, l] of [[A.a, lace], [A.b, acc]]) { const k = un(g); if (!k.isEmpty()) l.push(k); }
+      if (joins[name]?.length) lace.push(un(U(joins[name])).intersect(panel));
     } else if (art) {
       let clip = art.frame ? panel.offset(-2, 'Miter', 2) : panel;
       // obraz jest juz dopasowany do wnetrza panelu (library.js), przycinanie to tylko zabezpieczenie
@@ -355,8 +372,10 @@ export function build(d0, opts = {}) {
     // bez duzych pustych pol
     let lg = U(lace), ag = U(acc);
     const fillArea = z ? area.subtract(disc(z, rr + 7)) : area;
-    if (ly.fill !== false || (art && ly.density > 1.04)) {
-      const extra = fillGaps(fillArea, U([lg, ag, ...user[name].map((u) => u.g)]), d.layers[isF ? 'front' : 'back'], isF ? stF : stB, occ);
+    const wantFill = ly.fill !== false || (art && ly.density > 1.04);
+    if (wantFill || auto) {
+      // bez wypelniania automat dosypuje tylko tam, gdzie pustka jest za duza na druk
+      const extra = fillGaps(fillArea, U([lg, ag, ...user[name].map((u) => u.g)]), d.layers[isF ? 'front' : 'back'], isF ? stF : stB, occ, wantFill ? 0 : 7.6);
       if (extra.lace.length) lg = U([lg, ...extra.lace]);
       if (extra.acc.length) ag = U([ag, ...extra.acc]);
       empties.push(...extra.left.map((p) => ({ panel: name, ...p })));
@@ -414,14 +433,23 @@ export function build(d0, opts = {}) {
     ag = ag.intersect(panel);
     lg = lg.intersect(panel).subtract(ag);
     const clean = (g) => U(G.components(g.simplify(0.035)).filter((p) => p.area() >= 1.5));
-    parts[name] = { lace: clean(lg), acc: clean(ag) };
+    lg = clean(lg); ag = clean(ag);
+    const marks = (d.pustki || []).filter((m) => m.panel === name).map((m) => ({ c: foldPt([anchor[name][0] + m.x, anchor[name][1] + m.y], f), r: m.r, okno: m.tryb === 'okno' }));
+    if (auto || marks.length) {
+      const fine = !!(art && art.fine), r = repair(U([lg, ag]), { lim: fine ? 0.24 : 0.38, wall: fine ? 0.8 : 1, keep: z ? disc(z, rr + 2) : null, k: z ? z.join() : '', marks, auto });
+      voids += r.n; miss += r.miss; r.g = r.g.intersect(panel);
+      ag = ag.isEmpty() ? ag : r.g.intersect(ag.offset(0.2, 'Round').subtract(lg)); lg = r.g.subtract(ag);
+    }
+    parts[name] = { lace: lg, acc: ag };
   }
   // przod = strona od stolu: geometria bohatera i pola byla w widoku, fold() juz ja odbil
-  return { lay, parts, handles, rr, empties, rosKind, edgeKind, ms: Date.now() - t0 };
+  // wnetrza liter (np. w 8 albo O) to nie pustka we wzorze
+  const inText = Object.fromEntries(PANELS.map((n) => [n, user[n].flatMap((u) => u.g.toPolygons().filter((c) => G.area2(c) > 0))]));
+  return { lay, parts, handles, rr, empties, inText, voids, miss, joins: joins.dol.length, rosKind, edgeKind, ms: Date.now() - t0 };
 }
 
 const GRID = 0.9;
-function fillGaps(area, occupied, layer, style, occ) {
+function fillGaps(area, occupied, layer, style, occ, least = 0) {
   const out = { lace: [], acc: [], left: [] };
   if (area.isEmpty()) return out;
   const b = area.bounds(), x0 = b.min[0] - 2, y0 = b.min[1] - 2, nx = Math.ceil((b.max[0] - x0 + 2) / GRID), ny = Math.ceil((b.max[1] - y0 + 2) / GRID);
@@ -432,7 +460,7 @@ function fillGaps(area, occupied, layer, style, occ) {
     let best = 0, k = -1;
     for (let i = 0; i < df.length; i++) if (df[i] > best) { best = df[i]; k = i; }
     const R = best * GRID;
-    if (R < 5.4 / Math.max(1, layer.density) || k < 0) break;
+    if (R < Math.max(least, 5.4 / Math.max(1, layer.density)) || k < 0) break;
     const c = [x0 + (k % nx + 0.5) * GRID, y0 + (Math.floor(k / nx) + 0.5) * GRID], r = Math.min(R - 1.8, 4.6), w = Math.max(MINW, layer.width);
     const ac = it % 3 === 1;
     (ac ? out.acc : out.lace).push(style.filler(c, r, w, layer.angle, it, occ.motifs));
@@ -442,7 +470,21 @@ function fillGaps(area, occupied, layer, style, occ) {
   return out;
 }
 
+// zmierzony zaklad: szerokosc pasa, w ktorym zlozone boki leza pod klapka dolna
+function overlap(lay) {
+  const low = fold(lay.P.dol, lay.F.dol);
+  return Math.min(...['lewa', 'prawa'].map((n) => {
+    const s = low.intersect(fold(lay.P[n], lay.F[n]));
+    let a = 0, b = 20;
+    for (let i = 0; i < 12; i++) { const m = (a + b) / 2; if (!s.isEmpty() && !s.offset(-m / 2, 'Miter', 2).isEmpty()) a = m; else b = m; }
+    return a;
+  }));
+}
+
 // ---------- kontrola geometrii ----------
+// progi kontroli w jednym miejscu: uzywa ich i zakladka Kontrola, i automat
+export const issues = (l) => [l.thin >= Math.max(25, l.area * 0.005) && 'thin', l.gap >= 90 && 'gap', l.fat > 6 && 'fat', l.empty > 17 && 'empty'].filter(Boolean);
+export const gripOk = ({ lay, rr }) => ['gora', 'dol'].every((n) => disc(lay.zap[n], rr + 0.6).subtract(lay.P[n]).isEmpty());
 export function analyze(d, res, fast = false, only = PANELS) {
   const { parts, lay, rr } = res, { P, zap } = lay;
   const checks = [], marks = [];
@@ -460,8 +502,8 @@ export function analyze(d, res, fast = false, only = PANELS) {
     for (const c of G.components(fat.offset(-1.7, 'Miter', 2))) if (c.area() > 2) { fatA++; const b = c.bounds(); marks.push({ t: 'fat', panel: n, x: (b.min[0] + b.max[0]) / 2, y: (b.min[1] + b.max[1]) / 2 }); }
     // najwieksze puste kolo
     const inner = P[n].offset(-3, 'Miter', 2), b = inner.bounds(), x0 = b.min[0] - 2, y0 = b.min[1] - 2, nx = Math.ceil((b.max[0] - x0 + 2) / GRID), ny = Math.ceil((b.max[1] - y0 + 2) / GRID);
-    const occ = G.raster(all.toPolygons(), x0, y0, nx, ny, GRID), ins = G.raster(inner.toPolygons(), x0, y0, nx, ny, GRID);
-    for (let i = 0; i < occ.length; i++) if (!ins[i]) occ[i] = 1;
+    const occ = G.raster(all.toPolygons(), x0, y0, nx, ny, GRID), txt = res.inText[n].length ? G.raster(res.inText[n], x0, y0, nx, ny, GRID) : null, ins = G.raster(inner.toPolygons(), x0, y0, nx, ny, GRID);
+    for (let i = 0; i < occ.length; i++) if (!ins[i] || (txt && txt[i])) occ[i] = 1;
     const df = G.distField(occ, nx, ny);
     let best = 0, k = 0;
     for (let i = 0; i < df.length; i++) if (df[i] > best) { best = df[i]; k = i; }
@@ -469,19 +511,21 @@ export function analyze(d, res, fast = false, only = PANELS) {
     if (dia > maxEmpty) maxEmpty = dia;
     if (dia > 17) marks.push({ t: 'empty', panel: n, x: x0 + (k % nx + 0.5) * GRID, y: y0 + (Math.floor(k / nx) + 0.5) * GRID, r: dia / 2 });
   }
-  const level = { area, thin: thinA, gap: gapA, fat: fatA, empty: maxEmpty };
+  const level = { area, thin: thinA, gap: gapA, fat: fatA, empty: maxEmpty }, bad = issues(level);
   if (fast) return { level };
   const m3 = meshes(d, res, false);
   const margin = Math.min(m3.bbox[0], m3.bbox[1], lay.bed.x - m3.bbox[2], lay.bed.y - m3.bbox[3]);
   add(margin >= 4, 'Margines na stole', `${margin.toFixed(1)} mm (min. 4)`);
-  const grip = ['gora', 'dol'].every((n) => disc(zap[n], rr + 0.6).subtract(P[n]).isEmpty());
+  const grip = gripOk(res);
   add(grip, 'Zapięcie', grip ? 'magnes trafia dokładnie w blaszkę' : 'klapki za krótkie: gniazdo wychodzi poza klapkę');
+  const ov = overlap(lay);
+  add(ov >= 4.9, 'Zakład boków i dołu', ov >= 4.9 ? `${ov.toFixed(1)} mm na całym skosie` : `${ov.toFixed(1)} mm zamiast 5: przy tym rozmiarze stół nie mieści szerszych klapek`, 'warn');
   add(m3.floors, 'Dno gniazd zadrukowane', m3.floors ? 'magnes i blaszka mają pełne dno' : 'gniazdo byłoby przelotowe');
   add(m3.ok, 'Bryła szczelna (2-manifold)', m3.ok ? 'siatka poprawna' : 'błąd siatki');
-  add(thinA < Math.max(25, area * 0.005), `Detale cieńsze niż ~${fine ? '0,5' : '0,8'} mm`, `${thinA.toFixed(0)} mm² (ostre czubki slicer może pominąć)`, 'warn');
-  add(gapA < 90, 'Szczeliny węższe niż 0,4 mm', `${gapA.toFixed(0)} mm² (mogą się zlać)`, 'warn');
-  add(fatA <= 6, 'Duże pełne plamy', `${fatA} miejsc szerszych niż 3,4 mm`, 'warn');
-  add(maxEmpty <= 17, 'Największe puste pole', `ø ${maxEmpty.toFixed(1)} mm (zalecane ≤ 17)`, 'warn');
+  add(!bad.includes('thin'), `Detale cieńsze niż ~${fine ? '0,5' : '0,8'} mm`, `${thinA.toFixed(0)} mm² (ostre czubki slicer może pominąć)`, 'warn');
+  add(!bad.includes('gap'), 'Szczeliny węższe niż 0,4 mm', `${gapA.toFixed(0)} mm² (mogą się zlać)`, 'warn');
+  add(!bad.includes('fat'), 'Duże pełne plamy', `${fatA} miejsc szerszych niż 3,4 mm`, 'warn');
+  add(!bad.includes('empty'), 'Największe puste pole', `ø ${maxEmpty.toFixed(1)} mm (zalecane ≤ 17)`, 'warn');
   const grams = m3.volume / 1000 * 1.27;
   return { checks, marks, stats: { area: Math.round(area), islands, grams: +grams.toFixed(1), margin: +margin.toFixed(1), bbox: m3.bbox.map((v) => +v.toFixed(1)), height: m3.height } };
 }
@@ -550,7 +594,7 @@ export function coupon(bed = { x: 220, y: 220 }) {
 // dane do rysowania
 export function draw(d, res) {
   const { parts, lay } = res, { P, F, anchor, zap } = lay;
-  const out = { panels: {}, fold: F, anchor, zap, rr: res.rr, W: d.size.W, H: d.size.H, G: d.size.G, bed: lay.bed, pole: (lay.ag ? Math.max(...PANELS.flatMap((n) => P[n].toPolygons().flat().map((p) => Math.abs(p[0]) + Math.abs(p[1])))) : lay.gm.s) / Math.SQRT2, handles: res.handles, rosKind: res.rosKind, edgeKind: res.edgeKind, ms: res.ms };
+  const out = { panels: {}, fold: F, anchor, zap, rr: res.rr, W: d.size.W, H: d.size.H, G: d.size.G, bed: lay.bed, pole: (lay.ag ? Math.max(...PANELS.flatMap((n) => P[n].toPolygons().flat().map((p) => Math.abs(p[0]) + Math.abs(p[1])))) : Math.max(lay.gm.s, lay.gm.reach + lay.gm.hinge)) / Math.SQRT2, handles: res.handles, rosKind: res.rosKind, edgeKind: res.edgeKind, voids: res.voids, miss: res.miss, ms: res.ms };
   const [gm, gb] = sockets(lay);
   out.sockets = { gora: gm.toPolygons(), dol: gb.toPolygons() };
   for (const n of PANELS) out.panels[n] = { outline: P[n].toPolygons(), lace: parts[n].lace.toPolygons(), acc: parts[n].acc.toPolygons() };

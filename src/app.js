@@ -1,7 +1,7 @@
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { STYLES, OCCASIONS, PALETTES, MOODS, GENERATOR_STYLES } from './styles.js';
 import { openImport, autoImport } from './library.js';
-import { BEDS, SIZES, DEFAULT_BED, GAP, ROZ, bedOf, fits, needBed, geom, autoDol, maxSize } from './format.js';
+import { BEDS, SIZES, DEFAULT_BED, GAP, ROZ, bedOf, fits, needBed, geom, autoDol, maxDol, maxSize } from './format.js';
 import { VISIONS, ASK, makePrompt, templateCanvas } from './prompt.js';
 import { naturalSize, artGeo } from './art.js';
 import { embed, extract } from './pngmeta.js';
@@ -86,6 +86,7 @@ function scaleTo(d, W, H, dol) {
   const kx = W / d.size.W, ky = H / d.size.H, q = (w, h) => Math.min(w / 178, h / 102), k = q(W, H) / q(d.size.W, d.size.H), r = (v) => +v.toFixed(2);
   for (const t of d.texts) { t.x = r(t.x * kx); t.y = r(t.y * ky); t.size = r(Math.max(5, t.size * k)); t.width = r(Math.max(12, t.width * kx)); }
   for (const o of d.ornaments) { o.x = r(o.x * kx); o.y = r(o.y * ky); o.size = r(Math.max(4, o.size * k)); }
+  for (const m of d.pustki || []) { m.x = r(m.x * kx); m.y = r(m.y * ky); m.r = r(m.r * k); }
   if (d.motif) Object.assign(d.motif, { x: r(d.motif.x * kx), y: r(d.motif.y * ky), size: r(Math.max(8, d.motif.size * k)) });
   d.size = { W, H, G: GAP, dol: dol ?? artDol(d, W, H) ?? autoDol(W, H, bedOf(d)) };
   return d;
@@ -95,6 +96,8 @@ function normalize(d) {
   if (!d.bed) d.bed = { ...DEFAULT_BED };
   d.ornaments = d.ornaments || []; d.colorMode = d.colorMode === 2 ? 2 : 1;
   if (!fits(d.size.W, d.size.H, d.bed)) { const m = maxSize(d.bed, d.size.W / d.size.H); scaleTo(d, m.W, m.H); }
+  const { W, H } = d.size, gd = Math.min(autoDol(W, H, d.bed), maxDol(W, H, d.bed)); // starsze klapki dolne moga byc za dlugie na nowy zaklad
+  if (d.size.dol > maxDol(W, H, d.bed)) d.size.dol = gd;
   return d;
 }
 const valid = (d) => d && d.layers && d.layers.front && STYLES[d.layers.front.style] && STYLES[d.layers.back.style] && d.size && d.colors && Array.isArray(d.texts);
@@ -207,7 +210,7 @@ function afterChange(opts = {}) {
   AN = null;
   rebuild();
   if (opts.panel !== false) renderPanel();
-  renderTop();
+  renderTop(); renderTool();
   clearTimeout(histTimer);
   histTimer = setTimeout(() => snapshot(false), 6000);
 }
@@ -229,6 +232,7 @@ async function rebuild() {
       const out = await call('build', D);
       DR = out.draw;
       paint();
+      if (checkMark) { checkMark = false; if (DR.miss) toast('Tu nie ma pełnego miejsca do otwarcia. Spróbuj trybu Okno.'); }
       if (view === '3d') show3d();
     } catch (e) { toast(e.message); }
   } while (dirty);
@@ -254,6 +258,52 @@ function toast(msg) {
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3800);
 }
 
+// ---------- powiekszenie i zaznaczanie pustek ----------
+let zoom = 1, tool = null;
+const ZMAX = 5;
+function setZoom(z, at) {
+  const h = $('#canvases'), old = zoom;
+  zoom = Math.min(ZMAX, Math.max(1, z)); if (zoom < 1.08) zoom = 1;
+  if (zoom === old || view === '3d') return;
+  const r = h.getBoundingClientRect(), px = at ? at[0] - r.left : r.width / 2, py = at ? at[1] - r.top : r.height / 2, fx = (h.scrollLeft + px) / h.scrollWidth, fy = (h.scrollTop + py) / h.scrollHeight;
+  paint();
+  h.scrollLeft = fx * h.scrollWidth - px; h.scrollTop = fy * h.scrollHeight - py;
+  $('#zoomv').textContent = Math.round(zoom * 100) + '%';
+}
+const inPoly = (p, c) => { let t = false; for (let i = 0, n = c.length; i < n; i++) { const a = c[i], b = c[(i + 1) % n]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) t = !t; } return t; };
+// czesc koperty widoczna w tym miejscu podgladu
+function panelAt(v, x, y) {
+  return (v === 'front' ? ['srodek'] : ['gora', 'dol', 'lewa', 'prawa']).find((n) => { const f = DR.fold[n]; return DR.panels[n].outline.some((c) => inPoly([x * f[0] + f[2], y * f[1] + f[3]], c)); });
+}
+function setTool(on) {
+  tool = on ? tool || { tryb: 'kontur', r: 5 } : null;
+  $('#mark').setAttribute('aria-pressed', String(!!tool));
+  if (tool && (view === '3d' || view === 'bed')) setView('front');
+  $('#app').classList.toggle('marking', !!tool);
+  renderTool(); paint();
+}
+function renderTool() {
+  const box = $('#toolbar'), n = (D.pustki || []).length;
+  box.hidden = !tool;
+  if (!tool) return;
+  box.replaceChildren(
+    el('p', {}, 'Dotknij zbyt pełnego miejsca. Dotknięcie kółka usuwa pustkę.'),
+    el('div', { class: 'seg' }, [['kontur', 'Kontur'], ['okno', 'Okno']].map(([k, t]) => el('button', { type: 'button', 'aria-pressed': String(tool.tryb === k), onclick: () => { tool.tryb = k; renderTool(); } }, t))),
+    el('input', { type: 'range', min: 2, max: 15, step: 0.5, value: tool.r, 'aria-label': 'Wielkość zaznaczenia', oninput: (e) => { tool.r = +e.target.value; } }),
+    btn(`Wyczyść (${n})`, () => n && change((d) => { d.pustki = []; }), 'b small'),
+    btn('Gotowe', () => setTool(false), 'b small primary'));
+}
+function markAt(v, x, y) {
+  const list = D.pustki || [], near = list.findIndex((m) => { const a = DR.anchor[m.panel]; return visibleIn(v, m.panel) && Math.hypot(a[0] + m.x - x, a[1] + m.y - y) < Math.max(2.5, m.r * 0.7); });
+  if (near >= 0) { change((d) => { d.pustki.splice(near, 1); }); return; }
+  const panel = panelAt(v, x, y);
+  if (!panel) return;
+  const a = DR.anchor[panel];
+  change((d) => { (d.pustki ||= []).push({ panel, x: +(x - a[0]).toFixed(1), y: +(y - a[1]).toFixed(1), r: tool.r, tryb: tool.tryb }); });
+  checkMark = true;
+}
+let checkMark = false;
+
 // ---------- podglad 2D ----------
 const VIEWS = { pair: ['front', 'back'], front: ['front'], back: ['back'], bed: ['bed'] };
 function paint() {
@@ -276,12 +326,12 @@ function paint() {
     const per = (availH - list.length * 22) / list.length;
     const wide = window.innerWidth >= 900 || list.length === 1;
     const K = Math.max(0.6, Math.min(availW / b.w, wide ? per / b.h : availW / b.w));
-    c.style.width = b.w * K + 'px'; c.style.height = b.h * K + 'px';
-    c.width = Math.round(b.w * K * dpr); c.height = Math.round(b.h * K * dpr);
-    c._S = K;
+    const Q = K * zoom, q = Math.min(dpr, 4096 / (Math.max(b.w, b.h) * Q));
+    c.style.width = b.w * Q + 'px'; c.style.height = b.h * Q + 'px';
+    c.width = Math.round(b.w * Q * q); c.height = Math.round(b.h * Q * q);
     const ctx = c.getContext('2d');
-    render(ctx, DR, v, C(D), K * dpr);
-    overlay(ctx, v, K * dpr);
+    render(ctx, DR, v, C(D), Q * q);
+    overlay(ctx, v, Q * q);
   }
 }
 const vxy = (v, x, y, S) => { const b = viewBox(DR, v); return [(x + b.w / 2) * S, (b.h / 2 - y) * S]; };
@@ -293,6 +343,13 @@ function overlay(ctx, v, S) {
     const b = h, [x0, y0] = vxy(v, b.x0, b.y1, S), [x1, y1] = vxy(v, b.x1, b.y0, S);
     ctx.setLineDash([6, 5]); ctx.lineWidth = 2; ctx.strokeStyle = '#ff4fa3';
     ctx.strokeRect(x0 - 4, y0 - 4, x1 - x0 + 8, y1 - y0 + 8);
+  }
+  if (tool && v !== 'bed') {
+    for (const m of D.pustki || []) {
+      if (!visibleIn(v, m.panel)) continue;
+      const a = DR.anchor[m.panel], [x, y] = vxy(v, a[0] + m.x, a[1] + m.y, S);
+      for (const [w, col] of [[4, '#000a'], [2, '#4fd8ff']]) { ctx.setLineDash(m.tryb === 'okno' ? [] : [5, 4]); ctx.lineWidth = w; ctx.strokeStyle = col; ctx.beginPath(); ctx.arc(x, y, m.r * S, 0, 7); ctx.stroke(); }
+    }
   }
   if (showMarks && AN && v !== 'bed') {
     ctx.setLineDash([]);
@@ -312,11 +369,13 @@ function bindCanvas(c) {
     return [(ev.clientX - r.left) / r.width * b.w - b.w / 2, b.h / 2 - (ev.clientY - r.top) / r.height * b.h];
   };
   c.addEventListener('pointerdown', (ev) => {
-    if (!DR || c.dataset.view === 'bed') return;
-    const [x, y] = mm(ev);
+    if (!DR || fingers.size > 1) return;
+    const [x, y] = mm(ev), pan = () => { if (zoom > 1) { drag = { pan: true, px: ev.clientX, py: ev.clientY, moved: false }; c.setPointerCapture(ev.pointerId); } };
+    if (tool && c.dataset.view !== 'bed') { drag = { mark: [x, y], pan: zoom > 1, px: ev.clientX, py: ev.clientY, moved: false }; c.setPointerCapture(ev.pointerId); return; }
+    if (c.dataset.view === 'bed') { pan(); return; }
     const hit = DR.handles.filter((h) => visibleIn(c.dataset.view, h.panel) && x > h.x0 - 3 && x < h.x1 + 3 && y > h.y0 - 3 && y < h.y1 + 3)
       .sort((a, b) => (a.x1 - a.x0) * (a.y1 - a.y0) - (b.x1 - b.x0) * (b.y1 - b.y0))[0];
-    if (!hit) { if (sel) { sel = null; paint(); renderPanel(); } return; }
+    if (!hit) { if (sel) { sel = null; paint(); renderPanel(); } pan(); return; }
     sel = { kind: hit.kind, id: hit.id };
     const it = item(sel);
     const mirrored = sel.kind === 'orn' && it.mirror && Math.abs(it.x) > 0.5 && (hit.x0 + hit.x1) / 2 - DR.anchor[hit.panel][0] < 0 !== it.x < 0;
@@ -328,6 +387,14 @@ function bindCanvas(c) {
   });
   c.addEventListener('pointermove', (ev) => {
     if (!drag) return;
+    if (fingers.size > 1) { drag = null; return; }
+    if (drag.mark || drag.pan) {
+      const dx = ev.clientX - drag.px, dy = ev.clientY - drag.py;
+      if (!drag.moved && Math.hypot(dx, dy) < 7) return;
+      drag.moved = true;
+      if (drag.pan) { const h = $('#canvases'); h.scrollLeft -= dx; h.scrollTop -= dy; drag.px = ev.clientX; drag.py = ev.clientY; }
+      return;
+    }
     const [x, y] = mm(ev), dx = x - drag.x, dy = y - drag.y;
     if (!drag.moved && Math.hypot(dx, dy) < 1) return;
     drag.moved = true; drag.dx = dx; drag.dy = dy;
@@ -337,6 +404,7 @@ function bindCanvas(c) {
     ctx.strokeStyle = '#ffd24f'; ctx.lineWidth = 3; ctx.strokeRect(a, b, d - a, e - b);
   });
   c.addEventListener('pointerup', () => {
+    if (drag?.mark || drag?.pan) { const g = drag; drag = null; if (g.mark && !g.moved) markAt(c.dataset.view, ...g.mark); return; }
     if (drag && drag.moved) {
       const s = sel, g = drag;
       change(() => {
@@ -350,6 +418,18 @@ function bindCanvas(c) {
   });
   c.addEventListener('pointercancel', () => { drag = null; paint(); });
 }
+// dwa palce: powiekszanie; Ctrl + kolko myszy tak samo
+const fingers = new Map();
+function bindZoom() {
+  const h = $('#canvases');
+  let start = null;
+  const two = () => { const [a, b] = [...fingers.values()]; return { d: Math.hypot(a[0] - b[0], a[1] - b[1]), c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; };
+  h.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') return; fingers.set(e.pointerId, [e.clientX, e.clientY]); if (fingers.size === 2) start = { ...two(), z: zoom }; }, true);
+  h.addEventListener('pointermove', (e) => { if (!fingers.has(e.pointerId)) return; fingers.set(e.pointerId, [e.clientX, e.clientY]); if (fingers.size === 2 && start) { const t = two(), z = start.z * t.d / start.d; if (Math.abs(z / zoom - 1) > 0.06) setZoom(z, t.c); } }, true);
+  for (const k of ['pointerup', 'pointercancel']) window.addEventListener(k, (e) => { fingers.delete(e.pointerId); if (fingers.size < 2) start = null; }, true);
+  h.addEventListener('wheel', (e) => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2), [e.clientX, e.clientY]); }, { passive: false });
+}
+const filePick = (label, attrs) => el('label', { class: 'b filebtn2' }, label, el('input', { type: 'file', ...attrs }));
 const item = (s) => (s.kind === 'text' ? D.texts[s.id] : s.kind === 'orn' ? D.ornaments[s.id] : D.motif);
 
 // ---------- 3D ----------
@@ -364,7 +444,8 @@ function setView(v) {
   view = v;
   $$('#views button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
   $('#canvases').hidden = v === '3d';
-  $('#three-wrap').hidden = v !== '3d';
+  $('#three-wrap').hidden = v !== '3d'; $('#zoom').hidden = v === '3d';
+  if (v === '3d' && tool) setTool(false);
   if (v === '3d') show3d();
   else { view3d?.setVisible(false); paint(); }
 }
@@ -379,16 +460,32 @@ const select = (label, value, options, on) => el('label', { class: 'sel' }, el('
 const toggle = (label, value, on) => el('label', { class: 'tg' }, el('input', { type: 'checkbox', checked: value, onchange: (e) => on(e.target.checked) }), el('span', {}, label));
 const btn = (label, on, cls) => el('button', { type: 'button', class: cls || 'b', onclick: on }, label);
 const section = (title, ...kids) => el('section', {}, el('h3', {}, title), ...kids);
-const lock = (k) => el('button', { type: 'button', class: 'lock', 'aria-pressed': String(D.locks[k]), title: D.locks[k] ? 'Zablokowane: generator tego nie zmieni' : 'Odblokowane', onclick: () => change((d) => { d.locks[k] = !d.locks[k]; }) }, D.locks[k] ? '🔒' : '🔓');
+const lock = (k) => el('button', { type: 'button', class: 'lock', 'aria-pressed': String(D.locks[k]), title: D.locks[k] ? 'Zablokowane: generator tego nie zmieni' : 'Odblokowane', onclick: () => change((d) => { d.locks[k] = !d.locks[k]; }) }, svg(D.locks[k] ? 'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 017 0V11' : 'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 016.8-1.2'));
 
 // ---------- panele ----------
-const TABS = [['start', 'Start'], ['lib', 'Biblioteka'], ['size', 'Rozmiar'], ['layers', 'Warstwy'], ['text', 'Napisy'], ['orn', 'Ozdoby'], ['color', 'Kolory'], ['studio', 'Studio'], ['check', 'Kontrola'], ['export', 'Eksport'], ['opts', 'Opcje'], ['ideas', 'Pomysły']];
+const TABS = [['start', 'Kreator'], ['lib', 'Biblioteka'], ['studio', 'Warianty'], ['layers', 'Wzór'], ['text', 'Napisy'], ['orn', 'Ozdoby'], ['color', 'Kolory'], ['size', 'Rozmiar'], ['check', 'Kontrola'], ['export', 'Pliki'], ['opts', 'Opcje'], ['ideas', 'Pomysły']];
+// cztery etapy pracy; w kazdym najwyzej piec zakladek, wiec nic nie ucieka poza ekran
+const GROUPS = [['zacznij', 'Zacznij', ['start', 'lib', 'studio'], 'M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9zM19 16v4M17 18h4'], ['edytuj', 'Edytuj', ['layers', 'text', 'orn', 'color', 'size'], 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3'], ['drukuj', 'Drukuj', ['check', 'export'], 'M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z'], ['wiecej', 'Więcej', ['opts', 'ideas'], 'M4 7h16M4 12h16M4 17h16']];
 const ALWAYS = ['start', 'size', 'export', 'opts'];
 const shown = () => TABS.filter(([k]) => ALWAYS.includes(k) || !S.ukryte.includes(k));
-const goTab = (k) => { tab = k; renderTabs(); renderPanel(); $('#panel').scrollTop = 0; };
+const groupOf = (k) => GROUPS.find((g) => g[2].includes(k)), lastIn = {};
+const goTab = (k) => { tab = k; renderTabs(); renderPanel(); $('#panel').scrollTop = 0; if (stageH() < 12) setStage(46); };
+const svg = (d) => { const n = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), q = document.createElementNS('http://www.w3.org/2000/svg', 'path'); n.setAttribute('viewBox', '0 0 24 24'); n.setAttribute('aria-hidden', 'true'); q.setAttribute('d', d); n.append(q); return n; };
 function renderTabs() {
-  $('#tabs').replaceChildren(...shown().map(([k, t]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === k), onclick: () => goTab(k) }, t)));
-  const t = $('#tabs [aria-selected=true]'); if (t && window.innerWidth < 900) $('#tabs').scrollLeft = t.offsetLeft - 80;
+  const g = groupOf(tab), vis = shown(); lastIn[g[0]] = tab;
+  $('#nav').replaceChildren(...GROUPS.map(([k, t, list, d]) => el('button', { type: 'button', 'aria-current': k === g[0] ? 'page' : null, onclick: () => goTab(lastIn[k] && vis.some(([x]) => x === lastIn[k]) ? lastIn[k] : list.find((x) => vis.some(([y]) => y === x))) }, svg(d), el('span', {}, t), k === 'drukuj' ? el('i', { id: 'navdot' }) : null)));
+  $('#tabs').replaceChildren(...vis.filter(([k]) => g[2].includes(k)).map(([k, t]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === k), onclick: () => goTab(k) }, t)));
+  renderChip();
+}
+// wysokosc podgladu na telefonie: uchwyt miedzy podgladem a panelem
+const stageH = () => S.podglad || 46;
+function setStage(v, save) { S.podglad = Math.round(Math.min(72, Math.max(22, v))); $('#app').style.setProperty('--stage', S.podglad + '%'); if (save) put('settings', S); paint(); }
+function bindGrip() {
+  const g = $('#grip'); let on = false;
+  g.addEventListener('pointerdown', (e) => { on = true; g.setPointerCapture(e.pointerId); });
+  g.addEventListener('pointermove', (e) => { if (!on) return; const a = $('#app').getBoundingClientRect(), top = $('#stage').getBoundingClientRect().top; setStage(100 * (e.clientY - top) / a.height); });
+  for (const k of ['pointerup', 'pointercancel']) g.addEventListener(k, () => { if (on) setStage(stageH(), true); on = false; });
+  g.addEventListener('keydown', (e) => { const d = { ArrowUp: -5, ArrowDown: 5 }[e.key]; if (d) { e.preventDefault(); setStage(stageH() + d, true); } });
 }
 function renderTop() {
   $('#name').value = D.name;
@@ -396,16 +493,24 @@ function renderTop() {
   renderChip();
 }
 function renderChip() {
-  const c = $('#chip');
+  const c = $('#chip'), dot = $('#navdot');
+  if (dot) dot.className = !AN ? '' : AN.checks.some((x) => !x.ok && x.level === 'err') ? 'err' : AN.checks.some((x) => !x.ok) ? 'warn' : 'ok';
   if (!AN) { c.textContent = '… sprawdzam'; c.className = 'chip'; return; }
   const err = AN.checks.filter((x) => !x.ok && x.level === 'err').length, warn = AN.checks.filter((x) => !x.ok && x.level === 'warn').length;
   const pl = (n, one, few, many) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 > 20) ? few : many);
-  c.textContent = err ? `✖ ${err} ${pl(err, 'błąd', 'błędy', 'błędów')}` : warn ? `⚠ ${warn} ${pl(warn, 'uwaga', 'uwagi', 'uwag')}` : '✓ geometria OK';
+  c.textContent = err ? `✖ ${err} ${pl(err, 'błąd', 'błędy', 'błędów')}` : warn ? `⚠ ${warn} ${pl(warn, 'uwaga', 'uwagi', 'uwag')}` : '✓ gotowe do druku';
   c.className = 'chip ' + (err ? 'err' : warn ? 'warn' : 'ok');
 }
+const unfolded = new Set(['layersWzór z obrazka']);
 function renderPanel() {
   const p = $('#panel'), y = p.scrollTop;
   p.replaceChildren(...PANELS[tab]());
+  // dlugie listy ustawien: zwijane sekcje, pierwsza zawsze otwarta, program pamieta rozwiniete
+  if (tab === 'layers' || tab === 'opts') [...p.children].slice(1).forEach((s) => {
+    const h = s.tagName === 'SECTION' && s.firstElementChild; if (!h || h.tagName !== 'H3') return;
+    const key = tab + h.textContent, d = el('details', { class: 'fold', id: s.id || null, open: unfolded.has(key), ontoggle: (e) => { unfolded[e.target.open ? 'add' : 'delete'](key); } }, el('summary', {}, h.textContent));
+    h.remove(); d.append(...s.childNodes); s.replaceWith(d);
+  });
   p.scrollTop = y;
 }
 
@@ -418,13 +523,13 @@ const PANELS = {
     const out = el('div', { class: 'cards' });
     return [
       el('div', { class: 'quick' },
-        btn(`✉ ${D.size.W}×${D.size.H} mm`, () => goTab('size'), 'b small'), btn(`🖨 ${BEDS[bedOf(D).k].nazwa}`, () => goTab('size'), 'b small'), btn(D.colorMode === 2 ? '◐ 2 kolory' : '● 1 kolor', () => goTab('color'), 'b small')),
+        btn(`${D.size.W}×${D.size.H} mm`, () => goTab('size'), 'b small'), btn(`${BEDS[bedOf(D).k].nazwa}`, () => goTab('size'), 'b small'), btn(D.colorMode === 2 ? '2 kolory' : '1 kolor', () => goTab('color'), 'b small')),
       installBox(),
       section('Kreator z nastroju',
         el('p', { class: 'hint' }, 'Wybierz okazję i klimat. Dostaniesz trzy kompletne kolekcje: wzór, kolory i krój liter.'),
         chips(Object.entries(OCCASIONS).map(([k, o]) => [k, o.nazwa]), occ, (k) => { wizard.occasion = k; renderPanel(); }),
         chips(Object.entries(MOODS).map(([k, o]) => [k, o.nazwa]), wizard.mood, (k) => { wizard.mood = k; renderPanel(); }),
-        btn('✨ Pokaż kolekcje', () => proposals(out, moodSet(occ, wizard.mood)), 'b primary'), out,
+        btn('Pokaż kolekcje', () => proposals(out, moodSet(occ, wizard.mood)), 'b primary'), out,
         toggle('Przygotuj też prompt do Nano Banana', S.prompt, (v) => setS((o) => { o.prompt = v; }))),
       S.prompt ? promptBox(occ) : null,
       section('Style', el('div', { class: 'styles' }, GENERATOR_STYLES.map((k) => [k, STYLES[k]]).map(([k, s]) => el('button', { type: 'button', class: 'style', 'aria-pressed': String(D.layers.front.style === k && D.layers.back.style === k), onclick: () => change((d) => {
@@ -459,13 +564,13 @@ const PANELS = {
     return [
       section('Nowy wzór ze zdjęcia lub z Nano Banana',
         el('p', { class: 'hint' }, 'Rozłożona koperta (środek i klapki) widziana od zewnątrz. Możesz wybrać kilka plików naraz. Obrys wykryje się sam.'),
-        el('label', { class: 'b primary filebtn' }, '⬆ Wybierz grafiki', el('input', { type: 'file', accept: 'image/*', multiple: true, onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; takeFiles(fs); } })),
-        el('div', { class: 'row' }, btn('📋 Wklej obraz', pasteImage), btn('Dodaj bieżący projekt', () => { if (DR) { addToLibrary({ name: D.name, design: clone(D), dirty: true }); toast('Dodano do biblioteki'); } }))),
+        el('label', { class: 'b primary filebtn' }, 'Wybierz grafiki', el('input', { type: 'file', accept: 'image/*', multiple: true, onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; takeFiles(fs); } })),
+        el('div', { class: 'row' }, btn('Wklej obraz', pasteImage), btn('Dodaj bieżący projekt', () => { if (DR) { addToLibrary({ name: D.name, design: clone(D), dirty: true }); toast('Dodano do biblioteki'); } }))),
       section('Folder na Dysku Google',
         S.folder && S.klucz ? el('div', {},
-          btn(job ? 'Przerwij' : '🔄 Odśwież bibliotekę', () => (job ? (job.stop = true) : refreshDrive()), 'b primary big'),
+          btn(job ? 'Przerwij' : 'Odśwież bibliotekę', () => (job ? (job.stop = true) : refreshDrive()), 'b primary big'),
           el('p', { class: 'hint', id: 'jobinfo' }, job?.text || lastJob || 'Pobiera nowe grafiki i projekty z folderu. To, co już masz, zostaje.'))
-          : el('div', {}, el('p', { class: 'hint' }, 'Wspólna biblioteka telefonu i komputera: wrzucasz grafiki do folderu, a tu naciskasz Odśwież.'), btn('Połącz folder (jednorazowo)', () => { goTab('opts'); $('#opt-dysk')?.scrollIntoView(); }, 'b primary'))),
+          : el('div', {}, el('p', { class: 'hint' }, 'Wspólna biblioteka telefonu i komputera: wrzucasz grafiki do folderu, a tu naciskasz Odśwież.'), btn('Połącz folder (jednorazowo)', () => { goTab('opts'); const o = $('#opt-dysk'); if (o) { o.open = true; o.scrollIntoView(); } }, 'b primary'))),
       check.length ? section(`Do zatwierdzenia (${check.length})`, el('p', { class: 'hint' }, 'Program nie jest pewny obrysu. Otwórz, popraw punkty i zapisz.'), el('div', { class: 'gal' }, check.map(tile))) : null,
       section(`Moje wzory (${library.length - check.length})`,
         library.length > 6 ? el('input', { type: 'search', class: 'txt', placeholder: 'Szukaj po nazwie', value: libView.q, 'aria-label': 'Szukaj', onchange: (e) => { libView.q = e.target.value; libView.n = 24; renderPanel(); } }) : null,
@@ -474,13 +579,13 @@ const PANELS = {
         more ? btn('Pokaż więcej', () => { libView.n += 24; renderPanel(); }) : null),
       section('12 nowych wizji do wygenerowania',
         el('p', { class: 'hint' }, 'Skopiuj prompt, w Gemini dołącz pusty szablon i wygeneruj. Zapisz wynik w folderze na Dysku albo wgraj go tutaj.'),
-        el('div', { class: 'row' }, btn('⬇ Pusty szablon', saveTemplate), btn('Otwórz Gemini', openGemini), btn('Kopiuj wszystkie prompty', () => copy(VISIONS.map((v) => `### ${v.nazwa}\n\n${promptFor({ vision: v.k, motyw: '' })}`).join('\n\n\n'), 'Skopiowano 12 promptów'))),
+        el('div', { class: 'row' }, btn('Pusty szablon', saveTemplate), btn('Otwórz Gemini', openGemini), btn('Kopiuj wszystkie prompty', () => copy(VISIONS.map((v) => `### ${v.nazwa}\n\n${promptFor({ vision: v.k, motyw: '' })}`).join('\n\n\n'), 'Skopiowano 12 promptów'))),
         el('div', { class: 'vis' }, VISIONS.map((v) => el('div', { class: 'vi' }, el('b', {}, v.nazwa), el('small', {}, v.opis), btn('Kopiuj prompt', () => copy(promptFor({ vision: v.k, motyw: '' }), `Skopiowano: ${v.nazwa}`), 'b small'))))),
     ].filter(Boolean);
   },
 
   size() {
-    const { W, H, dol } = D.size, bed = bedOf(D), g = geom(D.size, bed), dd = H - (g.T - g.off - g.hinge), lo = Math.ceil(dd + ROZ + 1), hi = Math.floor(Math.min(H - 4, g.s - g.hinge - 8)), m = maxSize(bed, W / H);
+    const { W, H, dol } = D.size, bed = bedOf(D), g = geom(D.size, bed), dd = H - (g.T - g.off - g.hinge), lo = Math.ceil(dd + ROZ + 1), hi = Math.floor(maxDol(W, H, bed)), m = maxSize(bed, W / H);
     const cur = SIZES.find((z) => z.W === W && z.H === H);
     return [
       section('Rozmiar koperty',
@@ -513,7 +618,7 @@ const PANELS = {
       slider('Gęstość', L[k].density, 0.65, 1.5, 0.05, (v) => change((d) => { d.layers[k].density = v; }), (v) => Math.round(v * 100) + '%'),
       slider('Grubość linii', L[k].width, 0.85, 1.5, 0.05, (v) => change((d) => { d.layers[k].width = v; }), (v) => Math.round(v * 100) + '%'),
       slider('Kąt wzoru', L[k].angle, -90, 90, 5, (v) => change((d) => { d.layers[k].angle = v; }), (v) => v + '°'),
-      el('div', { class: 'row' }, toggle(k === 'front' ? 'Bohater na środku' : 'Akcenty klapek', L[k].hero, (v) => change((d) => { d.layers[k].hero = v; })), toggle('Wypełniaj puste miejsca', L[k].fill, (v) => change((d) => { d.layers[k].fill = v; })), btn('🎲 Inny układ', () => change((d) => { d.layers[k].seed = (d.layers[k].seed % 997) + 1; }))));
+      el('div', { class: 'row' }, toggle(k === 'front' ? 'Bohater na środku' : 'Akcenty klapek', L[k].hero, (v) => change((d) => { d.layers[k].hero = v; })), toggle('Wypełniaj puste miejsca', L[k].fill, (v) => change((d) => { d.layers[k].fill = v; })), btn('Inny układ', () => change((d) => { d.layers[k].seed = (d.layers[k].seed % 997) + 1; }))));
     return [
       globalBox(),
       ...(artBox ? [artBox] : []),
@@ -559,7 +664,7 @@ const PANELS = {
       }, 'b primary'))),
       ...rows,
       btn('+ Dodaj napis', () => change((d) => { d.texts.push({ text: 'Napis', font: STYLES[d.layers.front.style].font, panel: 'gora', x: 0, y: 6, size: 11, width: 50, rot: 0 }); }), 'b primary'),
-      section('Własny font (TTF / OTF)', el('input', { type: 'file', accept: '.ttf,.otf,.woff', onchange: async (e) => {
+      section('Własny font (TTF / OTF)', filePick('Wybierz plik czcionki', { accept: '.ttf,.otf,.woff', onchange: async (e) => {
         const f = e.target.files[0];
         if (!f) return;
         const key = f.name.replace(/\.\w+$/, '').slice(0, 30);
@@ -597,7 +702,7 @@ const PANELS = {
     };
     return [
       section('Twój motyw ze zdjęcia, logo lub rysunku dziecka',
-        el('input', { type: 'file', accept: 'image/*', onchange: async (e) => {
+        filePick('Wybierz obraz', { accept: 'image/*', onchange: async (e) => {
           const f = e.target.files[0];
           if (!f) return;
           try {
@@ -639,16 +744,16 @@ const PANELS = {
 
   studio() {
     const three = el('div', { class: 'cards' }), cross = el('div', { class: 'cards' });
-    const sources = [['cur', 'Bieżący projekt'], ...favorites.map((f) => ['f' + f.id, '♥ ' + f.name]), ...library.map((f) => ['l' + f.id, '📚 ' + f.name]), ...history.slice(0, 15).map((h) => ['h' + h.id, `🕘 ${time(h.ts)} ${h.name}`])];
+    const sources = [['cur', 'Bieżący projekt'], ...favorites.map((f) => ['f' + f.id, '♥ ' + f.name]), ...library.map((f) => ['l' + f.id, '' + f.name]), ...history.slice(0, 15).map((h) => ['h' + h.id, `${time(h.ts)} ${h.name}`])];
     const src = (k) => (k === 'cur' ? D : (k[0] === 'f' ? favorites : k[0] === 'l' ? library : history).find((x) => String(x.id) === k.slice(1))?.design || D);
     const mixSel = {};
     const parts = [['front', 'Przód'], ['back', 'Tył'], ['frame', 'Obrzeże'], ['rosette', 'Rozeta'], ['colors', 'Kolory'], ['texts', 'Napisy'], ['ornaments', 'Ozdoby i motyw']];
     const parents = { a: 'cur', b: favorites[0] ? 'f' + favorites[0].id : 'cur', t: 0.5 };
     return [
       section('Generator trzech propozycji',
-        el('p', { class: 'hint' }, 'Zablokowane warstwy (🔒) zostają, reszta się zmienia.'),
+        el('p', { class: 'hint' }, 'Zablokowane warstwy (kłódka) zostają, reszta się zmienia.'),
         el('div', { class: 'locks' }, parts.slice(0, 5).concat([['texts', 'Napisy'], ['ornaments', 'Ozdoby']]).map(([k, t]) => el('span', {}, lock(k), t))),
-        el('div', { class: 'row' }, btn('Delikatne warianty', () => proposals(three, [0, 1, 2].map(() => mutate(D, false)))), btn('🎲 Trzy nowe propozycje', () => proposals(three, mutateThree(D)), 'b primary')),
+        el('div', { class: 'row' }, btn('Delikatne warianty', () => proposals(three, [0, 1, 2].map(() => mutate(D, false)))), btn('Trzy nowe propozycje', () => proposals(three, mutateThree(D)), 'b primary')),
         three),
       section('Mikser (remiksowanie)',
         el('p', { class: 'hint' }, 'Weź przód z jednego projektu, tył z drugiego, kolory z trzeciego. Zablokowane warstwy zostają.'),
@@ -669,7 +774,7 @@ const PANELS = {
         el('p', { class: 'hint' }, 'Dwoje rodziców, troje potomków. Suwak mówi, do kogo mają być bardziej podobni.'),
         select('Rodzic A', parents.a, sources, (v) => { parents.a = v; }), select('Rodzic B', parents.b, sources, (v) => { parents.b = v; }),
         slider('A ↔ B', 0.5, 0, 1, 0.1, (v) => { parents.t = v; }, (v) => `${Math.round((1 - v) * 100)}% A / ${Math.round(v * 100)}% B`),
-        btn('🧬 Skrzyżuj', () => proposals(cross, [0, 1, 2].map((i) => breed(src(parents.a), src(parents.b), parents.t, i))), 'b primary'), cross),
+        btn('Skrzyżuj', () => proposals(cross, [0, 1, 2].map((i) => breed(src(parents.a), src(parents.b), parents.t, i))), 'b primary'), cross),
       section(`Ulubione (${favorites.length})`, gallery(favorites, 'fav')),
       section(`Historia wersji (${history.length})`, btn('Zapisz wersję teraz', () => snapshot(true)), gallery(history, 'hist')),
     ];
@@ -677,15 +782,22 @@ const PANELS = {
 
   check() {
     const res = el('div', {}), viewer = el('div', {});
-    const list = AN ? el('ul', { class: 'checks' }, AN.checks.map((c) => el('li', { class: c.ok ? 'ok' : c.level }, el('b', {}, (c.ok ? '✓ ' : c.level === 'err' ? '✖ ' : '⚠ ') + c.name), el('span', {}, c.info)))) : el('p', {}, 'Liczę kontrolę geometrii…');
+    const bad = AN ? AN.checks.filter((c) => !c.ok) : [], err = bad.some((c) => c.level === 'err'), good = AN ? AN.checks.filter((c) => c.ok) : [];
+    const row = (c) => el('li', { class: c.ok ? 'ok' : c.level }, el('b', {}, c.name), el('span', {}, c.info));
+    const places = AN ? AN.marks.length : 0;
     return [
-      section('Kontrola geometrii', list,
-        AN ? el('p', { class: 'hint' }, `Obrys ${(AN.stats.bbox[2] - AN.stats.bbox[0]).toFixed(1)} × ${(AN.stats.bbox[3] - AN.stats.bbox[1]).toFixed(1)} mm · wysokość ${AN.stats.height} mm · ok. ${AN.stats.grams} g filamentu (z objętości)`) : null,
-        toggle('Pokaż miejsca na podglądzie (czerwone: cienkie, pomarańczowe: pełne, niebieskie: puste)', showMarks, (v) => { showMarks = v; paint(); }),
-        el('div', { class: 'row' }, btn('Pogrub wzór o 10%', () => change((d) => { for (const k of ['front', 'back']) d.layers[k].width = Math.min(1.5, +(d.layers[k].width + 0.1).toFixed(2)); })), btn('Zagęść o 10%', () => change((d) => { for (const k of ['front', 'back']) { d.layers[k].density = Math.min(1.5, +(d.layers[k].density + 0.1).toFixed(2)); d.layers[k].fill = true; } })))),
+      el('section', { class: 'verdictbox ' + (!AN ? '' : err ? 'err' : bad.length ? 'warn' : 'ok') },
+        el('h3', {}, !AN ? 'Sprawdzam projekt…' : err ? 'Nie drukuj jeszcze' : bad.length ? 'Da się drukować, ale są uwagi' : 'Gotowe do druku'),
+        AN ? el('p', { class: 'hint' }, `${(AN.stats.bbox[2] - AN.stats.bbox[0]).toFixed(0)} × ${(AN.stats.bbox[3] - AN.stats.bbox[1]).toFixed(0)} mm na stole, wysokość ${AN.stats.height} mm, około ${AN.stats.grams} g filamentu.${D.auto !== false && DR?.voids ? ` Otwarte pełne miejsca: ${DR.voids}.` : ''}`) : null,
+        bad.length ? el('ul', { class: 'checks' }, bad.map(row)) : null,
+        el('div', { class: 'row' }, bad.length || D.auto === false ? btn('Napraw automatycznie', autoTune, 'b primary') : AN ? btn('Przejdź do plików', () => goTab('export'), 'b primary') : null,
+          btn('Zaznacz pustkę', () => setTool(true)),
+          places ? btn(showMarks ? 'Ukryj miejsca' : `Pokaż miejsca (${places})`, () => { showMarks = !showMarks; if (showMarks && view !== 'front' && view !== 'back' && view !== 'pair') setView(AN.marks[0].panel === 'srodek' ? 'front' : 'back'); paint(); renderPanel(); }) : null),
+        showMarks && places ? el('p', { class: 'hint' }, 'Czerwone: za cienkie. Pomarańczowe: za pełne. Niebieskie: za puste.') : null),
+      good.length ? el('details', { class: 'fold' }, el('summary', {}, `Co przeszło kontrolę (${good.length})`), el('ul', { class: 'checks' }, good.map(row))) : null,
       section('Kontrola G-code przed drukiem',
         el('p', { class: 'hint' }, 'Wgraj plik .gcode (albo .gcode.3mf) z Creality Print lub OrcaSlicer. Plik zostaje na Twoim urządzeniu.'),
-        el('input', { type: 'file', accept: '.gcode,.gco,.3mf,text/plain', onchange: (e) => e.target.files[0] && runGcode(e.target.files[0], res, viewer) }), res, viewer),
+        filePick('Wybierz plik G-code', { accept: '.gcode,.gco,.3mf,text/plain', onchange: (e) => e.target.files[0] && runGcode(e.target.files[0], res, viewer) }), res, viewer),
     ];
   },
 
@@ -694,20 +806,20 @@ const PANELS = {
     const idx = el('select', {}, D.texts.map((t, i) => el('option', { value: i }, t.text || `Napis ${i + 1}`)));
     return [
       section('Paczka do druku',
-        btn('⬇ ZIP ze wszystkim', () => doExport(S.zip, true), 'b primary big'),
+        btn('ZIP ze wszystkim', () => doExport(S.zip, true), 'b primary big'),
         el('div', { class: 'grid' }, ['3mf', 'stl', 'svg', 'png', 'json'].map((k) => btn(k.toUpperCase(), () => doExport([k], false)))),
         el('p', { class: 'hint' }, `${bedName(bedOf(D))}, ${D.colorMode === 2 ? '2 kolory (wymaga CFS lub innego podajnika)' : '1 kolor'}. 3MF ma zapisaną pauzę przed warstwą 0,36${BEDS[bedOf(D).k].profil ? ' i profil K1C' : ', bez profilu drukarki'}. Otwórz go w OrcaSlicer lub Creality Print jako projekt, nie skaluj i nie obracaj.`),
         el('p', { class: 'hint' }, 'Na telefonie plik zapisze się w Pobranych. Stamtąd prześlij go na komputer (np. przez Dysk) i potnij w slicerze.')),
       costBox(),
-      section('Prezentacja', el('div', { class: 'row' }, btn('Mockup PNG', async () => DR && save(fname() + '_mockup.png', await png(mockup(DR, C(D))))), btn('📤 Udostępnij podgląd', async () => DR && shareFile(fname() + '.png', await png(pair(DR, C(D), 1400)), false)), btn('Zrzut widoku 3D', async () => { setView('3d'); setTimeout(async () => save(fname() + '_3d.png', await (await fetchData(view3d.snapshot()))), 900); }))),
+      section('Prezentacja', el('div', { class: 'row' }, btn('Mockup PNG', async () => DR && save(fname() + '_mockup.png', await png(mockup(DR, C(D))))), btn('Udostępnij podgląd', async () => DR && shareFile(fname() + '.png', await png(pair(DR, C(D), 1400)), false)), btn('Zrzut widoku 3D', async () => { setView('3d'); setTimeout(async () => save(fname() + '_3d.png', await (await fetchData(view3d.snapshot()))), 900); }))),
       section('Seria imienna dla gości',
         el('p', { class: 'hint' }, 'Każda osoba dostaje własne 3MF i podgląd. Wybierz, który napis ma się zmieniać.'),
         el('label', { class: 'sel' }, el('span', {}, 'Podmieniaj'), idx), names,
         btn('Utwórz serię (ZIP)', () => guests(names.value, +idx.value), 'b primary')),
       section('Projekt', el('p', { class: 'hint' }, 'Projekt można wysłać jako obrazek PNG: wygląda jak podgląd, a program odczyta z niego wszystko.'),
-        btn('📤 Wyślij projekt (PNG)', () => sendProject()),
+        btn('Wyślij projekt (PNG)', () => sendProject()),
         el('p', { class: 'hint' }, 'Wczytaj projekt z pliku PNG lub JSON:'),
-        el('input', { type: 'file', accept: '.json,.png,application/json,image/png', onchange: async (e) => {
+        filePick('Wybierz zapisany projekt', { accept: '.json,.png,application/json,image/png', onchange: async (e) => {
           try {
             const f = e.target.files[0], d = /\.png$/i.test(f.name) ? extract(new Uint8Array(await f.arrayBuffer()))?.design : JSON.parse(await f.text());
             if (!valid(d)) throw new Error();
@@ -767,7 +879,7 @@ const PANELS = {
         money('filament', 'Filament', 'zł/kg'), money('tiul', 'Tiul', 'zł/szt.'), money('magnes', 'Magnes i blaszka', 'zł/szt.'), money('praca', 'Praca i prąd', 'zł/szt.'), money('narzut', 'Narzut', '%')),
       section('Kopia i drugie urządzenie',
         el('p', { class: 'hint' }, 'Kopia zawiera bibliotekę, ulubione, pomysły, fonty i opcje.'),
-        el('div', { class: 'row' }, btn('⬇ Zapisz pełną kopię', backup, 'b primary'), el('label', { class: 'b filebtn2' }, 'Wczytaj kopię', el('input', { type: 'file', accept: '.zip,application/zip', onchange: (e) => e.target.files[0] && restore(e.target.files[0]) }))),
+        el('div', { class: 'row' }, btn('Zapisz pełną kopię', backup, 'b primary'), el('label', { class: 'b filebtn2' }, 'Wczytaj kopię', el('input', { type: 'file', accept: '.zip,application/zip', onchange: (e) => e.target.files[0] && restore(e.target.files[0]) }))),
         slider('Wersji w historii', S.historia, 10, 100, 10, (v) => setS((o) => { o.historia = v; })),
         el('p', { class: 'hint' }, 'Przenieś same opcje (z folderem i kluczem) na drugie urządzenie. Kodu nikomu nie pokazuj.'),
         el('div', { class: 'row' }, btn('Kopiuj kod opcji', () => copy('KS1.' + btoa(unescape(encodeURIComponent(JSON.stringify(S)))), 'Skopiowano kod. Wklej go na drugim urządzeniu.')), code, btn('Zastosuj', () => {
@@ -812,7 +924,10 @@ function globalBox() {
   const moved = Object.keys(G0).some((k) => g[k] !== G0[k]);
   return section('Cała koperta',
     el('p', { class: 'hint' }, 'Zmienia naraz przód, tył, ramki, napisy i ozdoby. Ustawienia warstw niżej zostają.'),
-    btn('✨ Dopasuj automatycznie do druku', autoTune, 'b primary big'),
+    btn('Dopasuj automatycznie do druku', autoTune, 'b primary big'),
+    toggle('Otwieraj pełne miejsca i naprawiaj cienkie linie', D.auto !== false, (v) => change((d) => { d.auto = v; })),
+    D.layers.back.style === 'wlasny' ? toggle('Łącz linie boków i dołu na szwach', D.szwy !== false, (v) => change((d) => { d.szwy = v; })) : null,
+    el('div', { class: 'row' }, btn('Zaznacz pustkę na podglądzie', () => setTool(true)), D.pustki?.length ? btn(`Usuń zaznaczone (${D.pustki.length})`, () => change((d) => { d.pustki = []; })) : null),
     slider('Grubość linii', g.width, 0.8, 1.6, 0.05, set('width'), pcf),
     slider('Gęstość', g.density, 0.6, 1.5, 0.05, set('density'), pcf),
     slider('Ramki', g.frame, 0.9, 1.6, 0.05, set('frame'), pcf),
@@ -827,14 +942,18 @@ function fitInfo() {
   return el('div', {}, el('p', { class: 'hint' + (q < 84 ? ' warn' : '') }, q < 84 ? `Przy ${D.size.W}×${D.size.H} mm klapki są miejscami ściśnięte do ${q}%, bo tyle mieści stół. Nic nie jest ucięte.` : `Proporcje rysunku są zachowane (${D.size.W}×${D.size.H} mm).`),
     el('div', { class: 'row' }, D.size.W !== n.W ? btn(`Bez zniekształceń: ${n.W}×${n.H}`, () => change((d) => scaleTo(d, n.W, n.H))) : null, D.size.W !== z.W ? btn(`Pełny rozmiar: ${z.W}×${z.H}`, () => resize(z.W, z.H)) : null));
 }
-async function tuned(d) { const t = await call('tune', d); d.global = { ...G0, ...d.global, ...t.global }; return t; }
+async function tuned(d) { const t = await call('tune', d); d.auto = true; d.global = { ...G0, ...t.global }; if (t.dol) d.size.dol = t.dol; return t; }
+const ISSUE = { thin: 'za cienkie linie', gap: 'zlewające się szpary', fat: 'pełne plamy', empty: 'duża pustka' };
 async function autoTune() {
-  setBusy(true); toast('Szukam najlepszej grubości i gęstości…');
+  setBusy(true); toast('Dopasowuję i sprawdzam wynik. To może potrwać kilkanaście sekund.');
   try {
-    const d = clone(D), t = await tuned(d), f = (l) => `cienkie ${Math.round(l.thin)} mm², zlane ${Math.round(l.gap)} mm², pełne plamy ${l.fat}`;
-    change((x) => { x.global = d.global; });
-    toast(t.global.width === 1 && t.global.density === 1 ? 'Już jest dobrze, nic nie zmieniam' : `Linie ${Math.round(t.global.width * 100)}%, gęstość ${Math.round(t.global.density * 100)}%. Było: ${f(t.before)}. Jest: ${f(t.after)}.`);
-  } catch (e) { toast(e.message); } finally { setBusy(false); }
+    const snap = JSON.stringify(D), d = clone(D), t = await tuned(d), g = d.global;
+    if (JSON.stringify(D) !== snap) { toast('Projekt zmienił się w trakcie. Uruchom dopasowanie jeszcze raz.'); setBusy(false); return; }
+    change((x) => { x.auto = true; x.global = d.global; x.size = d.size; });
+    const was = t.before.left.map((k) => ISSUE[k]).join(', ');
+    toast(t.after.left.length ? `Zostało: ${t.after.left.map((k) => ISSUE[k]).join(', ')}. Pokaż miejsca w Kontroli i zaznacz je ręcznie.` : `Wzór przechodzi kontrolę${was ? `. Poprawione: ${was}` : ''}. Linie ${Math.round(g.width * 100)}%, gęstość ${Math.round(g.density * 100)}%.`);
+  } catch (e) { toast(e.message); }
+  setBusy(false);
 }
 
 // ---------- wspolne elementy opcji ----------
@@ -859,7 +978,7 @@ function resize(W, H) {
   if (W < H * 0.9) { toast('Szerokość nie może być mniejsza niż wysokość'); renderPanel(); return; }
   change((d) => scaleTo(d, W, H));
 }
-const colorSwitch = () => el('div', {}, el('div', { class: 'chips' }, [[1, '● 1 kolor'], [2, '◐ 2 kolory']].map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(D.colorMode === v), onclick: () => change((d) => { d.colorMode = v; if (v === 2 && d.colors.accent === d.colors.lace) d.colors.accent = STYLES[d.layers.front.style].barwy[2]; }) }, t))),
+const colorSwitch = () => el('div', {}, el('div', { class: 'chips' }, [[1, '1 kolor'], [2, '2 kolory']].map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(D.colorMode === v), onclick: () => change((d) => { d.colorMode = v; if (v === 2 && d.colors.accent === d.colors.lace) d.colors.accent = STYLES[d.layers.front.style].barwy[2]; }) }, t))),
   el('p', { class: 'hint' }, D.colorMode === 2 ? 'Wymaga podajnika wielu filamentów, np. CFS. W paczce będzie też wersja 1-kolorowa.' : 'Akcenty drukują się tym samym filamentem. Kolor akcentu zostaje zapamiętany na później.'));
 function costBox() {
   const k = S.koszt, g = AN?.stats.grams;
@@ -890,9 +1009,9 @@ function promptBox() {
     out,
     el('ol', { class: 'steps' },
       el('li', {}, btn('Kopiuj prompt', () => copy(out.value, 'Skopiowano prompt'), 'b primary')),
-      el('li', {}, btn('⬇ Pusty szablon', saveTemplate), ' dołącz go w Gemini jako obraz'),
+      el('li', {}, btn('Pusty szablon', saveTemplate), ' dołącz go w Gemini jako obraz'),
       el('li', {}, btn('Otwórz Gemini', openGemini), ' wklej prompt i wygeneruj'),
-      el('li', {}, el('label', { class: 'b filebtn2' }, 'Wgraj wynik', el('input', { type: 'file', accept: 'image/*', multiple: true, onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; takeFiles(fs); } })), btn('📋 Wklej obraz', pasteImage))));
+      el('li', {}, el('label', { class: 'b filebtn2' }, 'Wgraj wynik', el('input', { type: 'file', accept: 'image/*', multiple: true, onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; takeFiles(fs); } })), btn('Wklej obraz', pasteImage))));
 }
 const time = (ts) => new Date(ts).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
@@ -969,7 +1088,7 @@ async function proposals(host, designs) {
       card.className = 'card';
       card.replaceChildren(el('b', {}, d.name), cv, el('div', { class: 'row' },
         btn('Wybierz', () => { setDesign(d, { panel: false }); toast('Wczytano propozycję (możesz ją cofnąć)'); }, 'b primary'),
-        btn('♥', () => addFavorite(d, cv))));
+        btn('Ulubione', () => addFavorite(d, cv))));
     } catch (e) { card.textContent = e.message; }
   }
 }
@@ -1203,7 +1322,7 @@ window.addEventListener('appinstalled', () => { installEvent = null; if (tab ===
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
 function installBox() {
   if (window.claude || standalone() || !document.querySelector('link[rel=manifest]')) return null;
-  if (installEvent) return section('Zainstaluj program', el('p', { class: 'hint' }, 'Dostaniesz ikonę i własne okno. Działa bez internetu i sam się aktualizuje.'), btn('📲 Zainstaluj', async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; renderPanel(); }, 'b primary'));
+  if (installEvent) return section('Zainstaluj program', el('p', { class: 'hint' }, 'Dostaniesz ikonę i własne okno. Działa bez internetu i sam się aktualizuje.'), btn('Zainstaluj', async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; renderPanel(); }, 'b primary'));
   return el('details', { class: 'hint inst' }, el('summary', {}, 'Jak zainstalować na tym urządzeniu'), el('p', {}, 'Android i Windows (Chrome, Edge): menu ⋮ → Zainstaluj aplikację. iPhone (Safari): Udostępnij → Do ekranu początkowego.'));
 }
 const swap = () => { if (reg?.waiting) { swapping = true; reg.waiting.postMessage('skip'); } };
@@ -1377,7 +1496,11 @@ async function boot() {
   $('#redo').addEventListener('click', () => step(redo, undo));
   $('#fav').addEventListener('click', () => DR && addFavorite(D));
   $('#name').addEventListener('change', (e) => change((d) => { d.name = e.target.value || 'Bez nazwy'; }));
-  $('#chip').addEventListener('click', () => { tab = 'check'; renderTabs(); renderPanel(); $('#panel').scrollIntoView({ block: 'nearest' }); });
+  $('#chip').addEventListener('click', () => goTab('check'));
+  $('#go').addEventListener('click', () => goTab('export'));
+  $('#mark').addEventListener('click', () => setTool(!tool));
+  $('#zin').addEventListener('click', () => setZoom(zoom * 1.5)); $('#zout').addEventListener('click', () => setZoom(zoom / 1.5)); $('#zoomv').addEventListener('click', () => setZoom(1));
+  bindZoom(); bindGrip(); setStage(stageH());
   $$('#views button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.v)));
   $('#fold').addEventListener('click', () => { const v = view3d.folded ? 0 : 1; if (!v) view3d.card(0); view3d.fold(v); $('#foldr').value = v * 100; $('#fold').textContent = v ? 'Otwórz' : 'Złóż'; });
   $('#foldr').addEventListener('input', (e) => view3d.fold(e.target.value / 100, true));

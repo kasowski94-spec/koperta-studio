@@ -1,5 +1,5 @@
-// Koperta Studio 1.1.0-43c5be99
-const C='koperta-1.1.0-43c5be99',F=['./','manifest.webmanifest','icon-192.png','icon-512.png'];
+// Koperta Studio 2.0.0-267fd839
+const C='koperta-2.0.0-267fd839',F=['./','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(F.map(u=>new Request(u,{cache:'reload'}))))));
 self.addEventListener('message',e=>{if(e.data==='skip')self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n.startsWith('koperta-')&&n!==C).map(n=>caches.delete(n)))).then(()=>self.clients.claim())));

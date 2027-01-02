@@ -1,4 +1,4 @@
-import { BEDS, bedOf } from './format.js';
+import { BEDS, bedOf, autoDol } from './format.js';
 import Module from 'manifold-3d';
 import * as E from './engine.js';
 import { stl, threeMF, svg } from './export.js';
@@ -13,22 +13,21 @@ export function init({ wasm, fonts }) {
   return ready;
 }
 
-// automatyczne dopasowanie: szuka grubosci i gestosci, przy ktorych najmniej detali jest za cienkich albo zlanych
+// Automatyczne dopasowanie: naprawa miejsc pod druk, a gdy to nie wystarcza, coraz mocniejsze uproszczenie wzoru.
+// Kazda proba jest sprawdzana pelna kontrola, wiec wynik zgadza sie z tym, co pokaze zakladka Kontrola.
 function tune(d) {
-  const art = ['front', 'back'].some((k) => d.layers[k].art && d.layers[k].style === 'wlasny'), only = art ? ['srodek'] : ['srodek', 'gora'];
-  const at = (g) => { const x = { ...d, global: { ...E.GLOBAL, ...d.global, ...g } }, r = E.analyze(x, E.build(x, { only, rough: true }), true, only).level; E.G.cleanup(); return r; };
-  let best = null, start = null;
-  // kara za linie za cienkie, szpary i plamy, ale tez za zalanie wzoru filamentem
-  const cost = (l, g) => l.thin / 40 + l.gap / 60 + l.fat / 2 + Math.max(0, l.empty - 15) / 2 + Math.max(0, l.area / start.area - 1) * 7 + Math.abs(g.width - 1) * 1.5 + Math.abs(g.density - 1) * 2;
-  const attempt = (g) => { const l = at(g); if (!start) start = l; const c = cost(l, g); if (!best || c < best.c - 0.02) best = { c, g, l }; return c; };
-  const c0 = attempt({ width: 1, density: 1 });
-  if (c0 > 0.35) {
-    const c1 = attempt({ width: 1.15, density: 1 });
-    if (c1 < c0) attempt({ width: 1.3, density: 1 }); else attempt({ width: 0.9, density: 1 });
-    const c2 = attempt({ width: best.g.width, density: 0.85 });
-    if (!art && c2 > best.c) attempt({ width: best.g.width, density: 1.1 });
+  const g0 = { ...E.GLOBAL, ...d.global }, out = { auto: true, global: g0, dol: null };
+  const test = (x) => { const r = E.build(x), l = E.analyze(x, r, true).level, grip = E.gripOk(r); E.G.cleanup(); return { l, grip, left: E.issues(l) }; };
+  const before = test(d);
+  if (!before.grip) out.dol = autoDol(d.size.W, d.size.H, bedOf(d));
+  const size = out.dol ? { ...d.size, dol: out.dol } : d.size;
+  let best = null;
+  for (const [w, k] of [[g0.width, g0.density], [1, 1], [1, 0.85], [0.9, 0.85], [0.9, 0.7], [0.85, 0.6]]) {
+    const global = { ...g0, width: w, density: k }, t = test({ ...d, size, auto: true, global });
+    if (!best || t.left.length < best.left.length) best = { ...t, global };
+    if (!best.left.length) break;
   }
-  return { global: best.g, before: start, after: best.l };
+  return { ...out, global: best.global, before, after: best };
 }
 
 // ostatnio policzony projekt: kontrola i eksport nie licza go drugi raz

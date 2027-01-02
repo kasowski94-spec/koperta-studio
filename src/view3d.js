@@ -104,12 +104,12 @@ export function createView3D(host) {
     for (const [n, f] of Object.entries(flaps)) {
       const [a, b] = window_[n], k = ease(Math.min(1, Math.max(0, (t - a) / (b - a))));
       f.g.rotation[f.axis] = f.sign * Math.PI * k;
-      f.g.position.z = f.order * 1.7 * k;
+      f.g.position.z = (f.order * 1.7 + 1) * k; // karta lezy miedzy przodem a zlozonymi klapkami
     }
     if (card) {
       card.visible = data !== null && (cardT > 0.001 || t > 0.01 || cardTarget > 0);
       card.position.y = cardT * (data.H * 1.15);
-      card.position.z = 1.5 + cardT * 12;
+      card.position.z = 1.3 + cardT * 12;
     }
   }
 

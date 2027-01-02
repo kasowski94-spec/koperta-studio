@@ -24,6 +24,7 @@ export const SIZES = [
   { k: 'dl', nazwa: 'DL (podłużna)', W: 220, H: 110, opis: 'A4 złożone na trzy' },
   { k: 'c5', nazwa: 'C5 (kartka A5)', W: 229, H: 162, opis: 'kartka A5, czyli 210×148' },
 ];
+export const ZAKLAD = 5; // o tyle mm klapki boczne wchodza pod dolna, mierzone w poprzek skosu
 export const bedOf = (d) => d.bed || DEFAULT_BED;
 // polprzekatna kwadratu (obroconego o 45 stopni) mieszczacego sie na stole
 export const bedS = (bed) => (Math.min(bed.x, bed.y) / 2 - MARGIN) * Math.SQRT2;
@@ -40,16 +41,24 @@ export function geom(size, bed = DEFAULT_BED) {
   const half = Math.min(W / 2, s - hinge);
   // odleglosc srodka zapiecia od czubka: kolo o promieniu rr+4,6 wpisane w kat czubka
   const a = Math.atan2(half, T - hinge - sh), off = (ROZ + 4.6) / Math.sin(a);
-  return { s, hinge, T, sh, half, off };
+  // Boki i dol: skosy 45 stopni. Dolna klapka ma przy zawiasie prosty odcinek sb, boczne ss; suma daje staly zaklad.
+  // Kwadratowe koperty potrzebuja wyzszej klapki dolnej (blaszka), wiec tam sb rosnie kosztem bokow.
+  const v = ZAKLAD * Math.SQRT2, room = Math.max(0, bedS(bed) - W / 2 - hinge), low = H - (T - off - hinge) + ROZ + 10.5;
+  const sb = Math.min(room, Math.max(v / 2, low - W / 2)), ss = Math.min(room, v - sb);
+  const reach = W / 2 + sb, side = Math.min(H / 2 + ss, W / 2 - 3); // zasieg skosu dolu, glebokosc bokow
+  return { s, hinge, T, sh, half, off, sb, ss, reach, side, zaklad: (sb + ss) / Math.SQRT2 };
 }
+// najwieksza klapka dolna: gorna krawedz zostaje szeroka na co najmniej 18 mm
+export const maxDol = (W, H, bed) => Math.min(H - 6, geom({ W, H, G: GAP }, bed).reach - 9);
 // klapka dolna siega tak daleko, zeby czubek gornej mial sie czego trzymac
 export function autoDol(W, H, bed = DEFAULT_BED) {
   const g = geom({ W, H, G: GAP }, bed), dd = H - (g.T - g.off - g.hinge);
-  const max = Math.min(H - 6, g.s - g.hinge - 12), min = dd + ROZ + 1.5;
+  const max = maxDol(W, H, bed), min = dd + ROZ + 1.5;
   return Math.round(Math.min(max, Math.max(min, 0.54 * H)) * 2) / 2;
 }
 // najwieksza koperta o podanych proporcjach na tym stole
 export function maxSize(bed, ratio = 178 / 102) {
-  const k = Math.min(bedS(bed) / (1.06066 * (ratio + 1) / 2), bedS(bed) / (1 + 23 / 100)), H = Math.floor(bedS(bed) / Math.max(1.06066 * (ratio + 1) / 2, 1 + 23 / k));
+  const full = 2 * (bedS(bed) - GAP - ZAKLAD / Math.SQRT2) / (ratio + 1); // przy tej wysokosci miesci sie jeszcze pelny zaklad
+  const k = Math.min(bedS(bed) / (1.06066 * (ratio + 1) / 2), bedS(bed) / (1 + 23 / 100)), H = Math.floor(bedS(bed) / Math.max(1.06066 * (ratio + 1) / 2, 1 + 23 / k, bedS(bed) / full));
   return { W: Math.floor(H * ratio), H };
 }

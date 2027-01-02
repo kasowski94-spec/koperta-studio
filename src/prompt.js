@@ -48,7 +48,7 @@ UKŁAD CZĘŚCI (taki jak w szablonie):
 - Środek: poziomy prostokąt o proporcji ${ratio(W, H)}, ustawiony prosto.
 - Klapka górna: spiczasta, wysokość około ${pc((g.T - g.hinge) / H)}% wysokości prostokąta.
 - Klapka dolna: trapez, wysokość około ${pc(dol / H)}% wysokości prostokąta.
-- Klapki lewa i prawa: skierowane na zewnątrz, głębokość około ${pc((g.s - W / 2 - GAP) / W)}% szerokości prostokąta.
+- Klapki lewa i prawa: skierowane na zewnątrz, głębokość około ${pc(g.side / W)}% szerokości prostokąta.
 - Wąska biała szczelina między prostokątem a każdą klapką. Całość widoczna, z białym marginesem wokół.
 
 WYGLĄD:
@@ -64,6 +64,7 @@ ZASADY KORONKI (pod druk 3D):
 KOMPOZYCJA:
 - Jeden wyraźny motyw główny w środku, wokół niego rytm i powtórzenie.
 - Wszystkie cztery klapki kontynuują ten sam styl pełnym wzorem, bez pojedynczych samotnych elementów.
+- Po złożeniu klapka dolna i boczne stykają się skośnymi krawędziami: łodygi i gałązki dochodzą tam do ramki, żeby rysunek przechodził z klapki na klapkę.
 - W miejscach kółek z szablonu (czubek klapki górnej i klapka dolna) małe okrągłe rozety.
 - Bez tekstu, liter, logo i znaków wodnych.
 
