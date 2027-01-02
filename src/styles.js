@@ -1,6 +1,7 @@
 // Style: hero (bohater przodu), field (wzor powtarzalny: gestosc, kat), flap (akcent klapki), edge (obrzeze)
 // ctx: {add(g, akcent, trim), w(szer), R(), dens, ang, seed, motif, hasText, texts}
 import { U, pol, disc, ring, line, closed, arc, bez, poly, almond } from './geo.js';
+import { KOLEKCJA } from './collection.js';
 import { MOTIFS, spark, moon, blob, bow, coupe, leaf } from './motifs.js';
 
 // punkty siatki obroconej o kat (rzedy przesuniete o pol kroku)
@@ -233,6 +234,7 @@ STYLES.wlasny = {
   nazwa: 'Z obrazka', font: 'cormorant', opis: 'wzór z Twojego pliku', rozeta: 'platki', edge: 'gladka', barwy: ['#f4efe6', '#6d2436', '#b9975b'],
   filler: (c, r, w) => U([ring(c, r * 0.68, w), disc(c, w)]), field() {}, hero() {}, flap() {},
 };
+Object.assign(STYLES, KOLEKCJA);
 export const GENERATOR_STYLES = Object.keys(STYLES).filter((k) => k !== 'wlasny');
 
 export const OCCASIONS = {

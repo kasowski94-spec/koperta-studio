@@ -196,7 +196,7 @@ function edge(panel, kind, fr) {
     else if (kind === 'falbanka') each(6.4, (p, m) => { acc.push(disc(m, 1.0)); lace.push(G.arc(m, 2.6, m[2] + 10, m[2] + 170, 0.95)); });
     else if (kind === 'zygzak') each(6.4, (p, m, q) => acc.push(line([pol(p, 1.1, p[2] - 90), pol(m, 1.1, m[2] + 90), pol(q, 1.1, q[2] - 90)], 0.9)));
     // szczebelki: lacza obie listwy ramki
-    if (fr.rungs) each(kind === 'gladka' ? 7 : 12.8, (p) => lace.push(line([pol(p, 1.6, p[2] + 90), pol(p, 1.6, p[2] - 90)], 0.9)));
+    if (fr.rungs && !(fr.bezSzczebli && kind === 'kropki')) each(kind === 'gladka' ? 7 : 12.8, (p) => lace.push(line([pol(p, 1.6, p[2] + 90), pol(p, 1.6, p[2] - 90)], 0.9)));
   }
   return [U(lace), U(acc)];
 }
@@ -264,7 +264,7 @@ export function build(d0, opts = {}) {
   const kSize = Math.min(W / 178, H / 102); // rysunek glowny rosnie z koperta, linie zostaja podobnej grubosci
   const fbox = [-W / 2, -H / 2, W / 2, H / 2];
   const hero = mk(d.layers.front, 2); hero.hasText = !!frontText;
-  if (d.layers.front.hero !== false) {
+  if (d.layers.front.hero !== false || stF.kolekcja) {
     // bohater mieszany z obrazkiem: gdy jest wlasny motyw na przodzie, bohater stylu ustepuje
     if (!(d.motif && d.motif.panel === 'srodek')) stF.hero(hero);
   }
@@ -275,6 +275,9 @@ export function build(d0, opts = {}) {
   const vb = [-W / 2 - 2, -H / 2 - 2, W / 2 + 2, H / 2 + 2];
   for (const n of ['lewa', 'prawa', 'dol', 'gora']) { const b = fold(P[n], F[n]).bounds(); vb[0] = Math.min(vb[0], b.min[0]); vb[1] = Math.min(vb[1], b.min[1]); vb[2] = Math.max(vb[2], b.max[0]); vb[3] = Math.max(vb[3], b.max[1]); }
   stB.field(back, vb);
+  // style kolekcji: osobny rysunek klapki zamykajacej i jeden ciagly rysunek bokow z dolem
+  const top = stB.gora ? mk(d.layers.back, 4) : null;
+  if (top) { stB.tyl(back); stB.gora(top); fitItems(back.items, [0, 0], kSize); fitItems(top.items, [0, 0], kSize); }
 
   const heroShape = U(hero.items.map((e) => e.g));
   // strefa bohatera: wzor tla omija go z odstepem
@@ -311,7 +314,7 @@ export function build(d0, opts = {}) {
   for (const name of PANELS) {
     if (opts.only && !opts.only.includes(name)) { parts[name] = { lace: G.empty(), acc: G.empty() }; continue; }
     const panel = P[name], f = F[name], isF = name === 'srodek';
-    const fr = d.layers.frame;
+    const fr = { ...d.layers.frame, bezSzczebli: !!(name === 'srodek' ? stF : stB).kolekcja };
     const inset = 1.7 * fr.width + 3.9;
     let area = panel.offset(-inset, 'Miter', 2);
     const z = zap[name];
@@ -350,7 +353,7 @@ export function build(d0, opts = {}) {
         fzone = s.isEmpty() ? s : fold(s.offset(2.2, 'Round'), f);
         take(fl.items, area, true);
       }
-      take(back.items, fzone.isEmpty() ? area : area.subtract(fzone), true, name !== 'gora');
+      take(name === 'gora' && top ? top.items : back.items, fzone.isEmpty() ? area : area.subtract(fzone), true, name !== 'gora');
     }
     // wzor z obrazka
     const ly = d.layers[isF ? 'front' : 'back'], art = ly.style === 'wlasny' ? ly.art : null;
@@ -375,7 +378,7 @@ export function build(d0, opts = {}) {
     const wantFill = ly.fill !== false || (art && ly.density > 1.04);
     if (wantFill || auto) {
       // bez wypelniania automat dosypuje tylko tam, gdzie pustka jest za duza na druk
-      const extra = fillGaps(fillArea, U([lg, ag, ...user[name].map((u) => u.g)]), d.layers[isF ? 'front' : 'back'], isF ? stF : stB, occ, wantFill ? 0 : 7.6);
+      const extra = fillGaps(fillArea, U([lg, ag, ...user[name].map((u) => u.g)]), d.layers[isF ? 'front' : 'back'], isF ? stF : stB, occ, wantFill ? 0 : (isF ? stF : stB).groszek ? 6.4 : 7.6);
       if (extra.lace.length) lg = U([lg, ...extra.lace]);
       if (extra.acc.length) ag = U([ag, ...extra.acc]);
       empties.push(...extra.left.map((p) => ({ panel: name, ...p })));
@@ -455,7 +458,7 @@ function fillGaps(area, occupied, layer, style, occ, least = 0) {
   const b = area.bounds(), x0 = b.min[0] - 2, y0 = b.min[1] - 2, nx = Math.ceil((b.max[0] - x0 + 2) / GRID), ny = Math.ceil((b.max[1] - y0 + 2) / GRID);
   const busy = G.raster(occupied.toPolygons(), x0, y0, nx, ny, GRID), ins = G.raster(area.toPolygons(), x0, y0, nx, ny, GRID);
   for (let i = 0; i < busy.length; i++) if (!ins[i]) busy[i] = 1;
-  for (let it = 0; it < 70; it++) {
+  for (let it = 0; it < (style.groszek ? 160 : 70); it++) {
     const df = G.distField(busy, nx, ny);
     let best = 0, k = -1;
     for (let i = 0; i < df.length; i++) if (df[i] > best) { best = df[i]; k = i; }
@@ -464,7 +467,7 @@ function fillGaps(area, occupied, layer, style, occ, least = 0) {
     const c = [x0 + (k % nx + 0.5) * GRID, y0 + (Math.floor(k / nx) + 0.5) * GRID], r = Math.min(R - 1.8, 4.6), w = Math.max(MINW, layer.width);
     const ac = it % 3 === 1;
     (ac ? out.acc : out.lace).push(style.filler(c, r, w, layer.angle, it, occ.motifs));
-    const cells = Math.ceil((r + 0.6) / GRID), ci = k % nx, cj = Math.floor(k / nx);
+    const cells = Math.ceil(((style.groszek || r) + 0.6) / GRID), ci = k % nx, cj = Math.floor(k / nx);
     for (let j = -cells; j <= cells; j++) for (let i = -cells; i <= cells; i++) if (i * i + j * j <= cells * cells) { const u = ci + i, v = cj + j; if (u >= 0 && v >= 0 && u < nx && v < ny) busy[v * nx + u] = 1; }
   }
   return out;
